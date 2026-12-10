@@ -366,3 +366,123 @@ async fn http_server_mcp_teams_and_space_proxy() {
     assert_eq!(cards[0]["attachments"][0]["content"]["type"], "AdaptiveCard");
     hub.shutdown().await;
 }
+
+// ── Claude + OpenAI + Gemini ───────────────────────────────────────────────
+
+#[derive(Clone, Default)]
+struct Llm {
+    calls: Arc<Mutex<Vec<(String, axum::http::HeaderMap, Value)>>>,
+}
+
+fn last_user(body: &Value) -> String {
+    body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str()).unwrap_or("").to_string()
+}
+
+async fn anthropic_messages(State(l): State<Llm>, headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Json<Value> {
+    l.calls.lock().unwrap().push(("anthropic".into(), headers, b.clone()));
+    let system = b["system"].as_str().unwrap_or("");
+    let text = if system.contains("JSON Schema") {
+        json!({
+            "rationale": "GPT writes the code, Gemini researches, Claude reviews the code",
+            "subtasks": [
+                {"id": "code", "title": "Write", "instruction": "Write a slugify function in Rust", "agent": "openai", "depends_on": []},
+                {"id": "research", "title": "Research", "instruction": "Summarize Unicode slug rules", "agent": "gemini", "depends_on": []},
+                {"id": "review", "title": "Review", "instruction": "Review the slugify code", "agent": "claude", "depends_on": ["code"]}
+            ]
+        })
+        .to_string()
+    } else if system.contains("merge results") {
+        "CLAUDE SYNTHESIS".to_string()
+    } else {
+        format!("CLAUDE REVIEW of [{}]", last_user(&b).contains("GPT CODE"))
+    };
+    Json(json!({
+        "id": "msg_test", "type": "message", "role": "assistant", "model": b["model"],
+        "content": [{"type": "text", "text": text}],
+        "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}
+    }))
+}
+
+async fn compat_chat(State(l): State<Llm>, headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Json<Value> {
+    let who = if b["model"].as_str().unwrap_or("").starts_with("gemini") { "gemini" } else { "openai" };
+    l.calls.lock().unwrap().push((who.into(), headers, b.clone()));
+    let text = if who == "gemini" { "GEMINI RESEARCH" } else { "GPT CODE: fn slugify() {}" };
+    Json(json!({"choices": [{"message": {"role": "assistant", "content": text}}], "model": b["model"]}))
+}
+
+#[tokio::test]
+async fn claude_plans_gpt_and_gemini_work_claude_merges() {
+    set_env();
+    std::env::set_var("KS_TEST_ANTHROPIC_KEY", "sk-ant-test");
+    std::env::set_var("KS_TEST_OPENAI_KEY", "sk-openai-test");
+    std::env::set_var("KS_TEST_GEMINI_KEY", "gemini-test");
+    let l = Llm::default();
+    let app = Router::new()
+        .route("/v1/messages", post(anthropic_messages))
+        .route("/v1/chat/completions", post(compat_chat))
+        .route("/gemini/chat/completions", post(compat_chat))
+        .with_state(l.clone());
+    let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock = format!("http://{}", lis.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
+
+    let d = tempfile::tempdir().unwrap();
+    let extra = format!(
+        r#"
+[[agents]]
+id = "claude"
+kind = "anthropic"
+base_url = "{mock}"
+model = "claude-opus-5-5"
+api_key_env = "KS_TEST_ANTHROPIC_KEY"
+capabilities = ["review"]
+
+[[agents]]
+id = "openai"
+kind = "openai"
+base_url = "{mock}/v1"
+model = "gpt-5"
+api_key_env = "KS_TEST_OPENAI_KEY"
+capabilities = ["code"]
+
+[[agents]]
+id = "gemini"
+kind = "gemini"
+base_url = "{mock}/gemini"
+model = "gemini-2.5-flash"
+api_key_env = "KS_TEST_GEMINI_KEY"
+capabilities = ["research"]
+"#
+    );
+    // Sentie is unreachable; Claude is the fallback planner.
+    let text = config(d.path(), &mock, &extra).replace(
+        &format!("endpoint = \"{mock}/v1\""),
+        "endpoint = \"http://127.0.0.1:9/v1\"\nfallback_planner = \"claude\"",
+    );
+    let hub = hub_with(d.path(), &text).await;
+    let only = Some(vec!["claude".to_string(), "openai".to_string(), "gemini".to_string()]);
+    let rec = hub.submit("Write a slugify function, research slug rules, review it", "test", only, true, false).await;
+    let r = rec.read().await;
+    let plan = r.plan.as_ref().unwrap();
+    assert_eq!(plan.planner, "claude");
+    assert!(plan.fallback_reason.as_deref().unwrap().contains("not reachable"));
+    assert_eq!(r.steps["code"].output, "GPT CODE: fn slugify() {}");
+    assert_eq!(r.steps["research"].output, "GEMINI RESEARCH");
+    assert_eq!(r.steps["review"].output, "CLAUDE REVIEW of [true]", "review got GPT's code as context");
+    assert_eq!(r.status, TaskStatus::Done);
+    assert_eq!(r.synthesized_by.as_deref(), Some("claude"));
+    assert_eq!(r.answer.as_deref(), Some("CLAUDE SYNTHESIS"));
+
+    let calls = l.calls.lock().unwrap().clone();
+    let ant = calls.iter().find(|(w, _, _)| w == "anthropic").unwrap();
+    assert_eq!(ant.1["x-api-key"], "sk-ant-test");
+    assert_eq!(ant.1["anthropic-version"], "2026-10-21");
+    assert_eq!(ant.2["output_config"]["effort"], "high");
+    assert!(ant.2.get("temperature").is_none());
+    let oai = calls.iter().find(|(w, _, _)| w == "openai").unwrap();
+    assert_eq!(oai.1["authorization"], "Bearer sk-openai-test");
+    assert!(oai.2.get("temperature").is_none(), "temperature only when configured");
+    let gem = calls.iter().find(|(w, _, _)| w == "gemini").unwrap();
+    assert_eq!(gem.1["authorization"], "Bearer gemini-test");
+    hub.shutdown().await;
+}

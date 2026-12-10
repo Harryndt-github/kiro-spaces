@@ -10,6 +10,18 @@ use serde_json::{json, Value};
 use super::{timeout_of, Agent, AgentInfo, AgentRequest, AgentResponse, Health};
 use crate::config::AgentConfig;
 
+pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+
+/// Providers echo a rejected key back ("Incorrect API key provided: <key>");
+/// keep it out of task logs and the UI.
+pub fn redact_key_echo(msg: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)(api key provided: )[^\s.\x22,]+").unwrap())
+        .replace_all(msg, "${1}[redacted]")
+        .into_owned()
+}
+
 pub struct OpenAiAgent {
     cfg: AgentConfig,
     info: AgentInfo,
@@ -17,9 +29,20 @@ pub struct OpenAiAgent {
 }
 
 impl OpenAiAgent {
-    pub fn new(cfg: AgentConfig, info: AgentInfo) -> Result<Self> {
+    pub fn new(mut cfg: AgentConfig, info: AgentInfo) -> Result<Self> {
+        // provider defaults
+        let (url, key) = match cfg.kind {
+            crate::config::AgentKind::Gemini => (GEMINI_BASE_URL, "GEMINI_API_KEY"),
+            _ => (OPENAI_BASE_URL, "OPENAI_API_KEY"),
+        };
         if cfg.base_url.is_none() {
-            anyhow::bail!("agent '{}': openai agents need base_url", cfg.id);
+            cfg.base_url = Some(url.into());
+            if cfg.api_key_env.is_none() {
+                cfg.api_key_env = Some(key.into());
+            }
+        }
+        if cfg.model.is_none() {
+            anyhow::bail!("agent '{}': set `model`", cfg.id);
         }
         let client = reqwest::Client::builder().timeout(timeout_of(&cfg, 300)).build()?;
         Ok(Self { cfg, info, client })
@@ -46,7 +69,7 @@ pub async fn chat_completion(
     let status = resp.status();
     let v: Value = resp.json().await.with_context(|| format!("decoding response from {url}"))?;
     if !status.is_success() {
-        return Err(anyhow!("{url} returned {status}: {v}"));
+        return Err(anyhow!("{url} returned {status}: {}", redact_key_echo(&v.to_string())));
     }
     let content = v
         .pointer("/choices/0/message/content")
@@ -87,11 +110,16 @@ impl Agent for OpenAiAgent {
     async fn invoke(&self, req: AgentRequest) -> Result<AgentResponse> {
         let start = Instant::now();
         let system = req.system.clone().or_else(|| self.cfg.system_prompt.clone());
-        let body = json!({
+        let mut body = json!({
             "model": self.cfg.model.clone().unwrap_or_else(|| "default".into()),
             "messages": messages(system.as_deref(), &req.full_prompt()),
-            "temperature": 0.2,
         });
+        if let Some(t) = self.cfg.temperature {
+            body["temperature"] = json!(t);
+        }
+        if let Some(m) = self.cfg.max_tokens {
+            body["max_completion_tokens"] = json!(m);
+        }
         let key = self.api_key();
         let (output, raw) =
             chat_completion(&self.client, self.cfg.base_url.as_deref().unwrap(), key.as_deref(), body).await?;
@@ -101,5 +129,15 @@ impl Agent for OpenAiAgent {
             elapsed_ms: start.elapsed().as_millis(),
             raw: Some(raw),
         })
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    #[test]
+    fn hides_echoed_key() {
+        let m = super::redact_key_echo(r#"{"message":"Incorrect API key provided: sk-abc123. You can find"}"#);
+        assert!(!m.contains("sk-abc123"), "{m}");
+        assert!(m.contains("[redacted]"));
     }
 }

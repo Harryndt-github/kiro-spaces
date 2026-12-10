@@ -111,6 +111,9 @@ pub struct OrchestratorConfig {
     pub synthesize: bool,
     pub startup_timeout_secs: u64,
     pub request_timeout_secs: u64,
+    /// Agent that plans (and synthesizes) when the Sentie model is not reachable,
+    /// e.g. "claude". Unset → keyword heuristic.
+    pub fallback_planner: Option<String>,
 }
 
 impl Default for OrchestratorConfig {
@@ -135,6 +138,7 @@ impl Default for OrchestratorConfig {
             synthesize: true,
             startup_timeout_secs: 180,
             request_timeout_secs: 300,
+            fallback_planner: None,
         }
     }
 }
@@ -197,7 +201,12 @@ impl Default for TeamsConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum AgentKind {
     /// Any OpenAI-compatible chat completions endpoint (OpenAI, Azure, Ollama, vLLM, llama.cpp).
+    /// Defaults to api.openai.com with `OPENAI_API_KEY`.
     Openai,
+    /// Claude via the native Anthropic Messages API.
+    Anthropic,
+    /// Google Gemini via its OpenAI-compatible endpoint (`GEMINI_API_KEY`).
+    Gemini,
     /// Kiro CLI (`kiro-cli chat --no-interactive`).
     KiroCli,
     /// Microsoft 365 Copilot via the Microsoft Graph Copilot Chat API (Teams tenant).
@@ -216,6 +225,8 @@ impl AgentKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentKind::Openai => "openai",
+            AgentKind::Anthropic => "anthropic",
+            AgentKind::Gemini => "gemini",
             AgentKind::KiroCli => "kiro-cli",
             AgentKind::CopilotTeams => "copilot-teams",
             AgentKind::McpStdio => "mcp-stdio",
@@ -271,6 +282,15 @@ pub struct AgentConfig {
     pub model: Option<String>,
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// openai/gemini: sampling temperature (omitted when unset; reasoning models reject it).
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    /// Max output tokens (anthropic: default 16000).
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    /// anthropic: `output_config.effort` (low | medium | high | xhigh | max; default high).
+    #[serde(default)]
+    pub effort: Option<String>,
 
     // mcp
     #[serde(default)]
@@ -330,6 +350,9 @@ impl AgentConfig {
             base_url: None,
             model: None,
             api_key_env: None,
+            temperature: None,
+            max_tokens: None,
+            effort: None,
             url: None,
             tool: None,
             prompt_arg: None,

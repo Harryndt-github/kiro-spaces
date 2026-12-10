@@ -2,6 +2,7 @@
 //! servers, OpenAI-compatible LLMs, local processes, ECC personas) implements
 //! [`Agent`] and is managed by one [`AgentRegistry`].
 
+pub mod anthropic;
 pub mod copilot_teams;
 pub mod kiro;
 pub mod mcp_agent;
@@ -59,6 +60,8 @@ impl AgentInfo {
 fn default_emoji(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Openai => "🧠",
+        AgentKind::Anthropic => "✳️",
+        AgentKind::Gemini => "♊",
         AgentKind::KiroCli => "👻",
         AgentKind::CopilotTeams => "💬",
         AgentKind::McpStdio | AgentKind::McpHttp => "🔌",
@@ -227,7 +230,8 @@ pub fn build_agent(
 ) -> Result<Arc<dyn Agent>> {
     let info = AgentInfo::from_config(cfg, source);
     Ok(match cfg.kind {
-        AgentKind::Openai => Arc::new(openai::OpenAiAgent::new(cfg.clone(), info)?),
+        AgentKind::Openai | AgentKind::Gemini => Arc::new(openai::OpenAiAgent::new(cfg.clone(), info)?),
+        AgentKind::Anthropic => Arc::new(anthropic::AnthropicAgent::new(cfg.clone(), info)?),
         AgentKind::KiroCli => Arc::new(kiro::KiroAgent::new(cfg.clone(), info)),
         AgentKind::CopilotTeams => Arc::new(copilot_teams::CopilotTeamsAgent::new(cfg.clone(), info)?),
         AgentKind::McpStdio | AgentKind::McpHttp => Arc::new(mcp_agent::McpAgent::new(cfg.clone(), info)),

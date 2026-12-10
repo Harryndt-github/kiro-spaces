@@ -274,7 +274,26 @@ impl Hub {
 
     pub async fn plan(&self, task: &str, only: Option<&[String]>) -> Plan {
         let agents = self.routable_agents(only).await;
-        planner::plan(task, &agents, self.sentie_opt(), self.cfg.orchestrator.max_subtasks).await
+        let max = self.cfg.orchestrator.max_subtasks;
+        let mut p = planner::plan(task, &agents, self.sentie_opt(), max).await;
+        if p.planner == "heuristic" {
+            if let Some(fb) = self.fallback_planner().await {
+                match planner::plan_with_agent(task, &agents, fb.as_ref(), max).await {
+                    Ok(mut ap) => {
+                        ap.fallback_reason = p.fallback_reason.take();
+                        return ap;
+                    }
+                    Err(e) => p.fallback_reason = Some(format!("{}; {e}", p.fallback_reason.unwrap_or_default())),
+                }
+            }
+        }
+        p
+    }
+
+    /// LLM agent used for planning/synthesis when Sentie is unreachable.
+    async fn fallback_planner(&self) -> Option<Arc<dyn crate::agents::Agent>> {
+        let id = self.cfg.orchestrator.fallback_planner.as_deref()?;
+        self.registry.get(id).await
     }
 
     /// Plan + execute + synthesize. Returns immediately unless `wait`.
@@ -301,7 +320,8 @@ impl Hub {
                 let wd = Some(hub.cfg.base_dir.clone());
                 orchestrator::execute(plan, hub.registry.clone(), rec2.clone(), hub.cfg.orchestrator.max_parallel, wd).await;
                 let sentie = if hub.cfg.orchestrator.synthesize { hub.sentie_opt() } else { None };
-                orchestrator::synthesize(&rec2, sentie).await;
+                let fb = if hub.cfg.orchestrator.synthesize { hub.fallback_planner().await } else { None };
+                orchestrator::synthesize(&rec2, sentie, fb).await;
             }
             hub.persist(&rec2).await;
             if notify_teams {

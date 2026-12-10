@@ -191,7 +191,23 @@ pub async fn execute(
 }
 
 /// Merge step outputs into a final answer (Sentie when available, else Markdown concat).
-pub async fn synthesize(record: &SharedTask, sentie: Option<&SentieRuntime>) {
+async fn synth_with_agent(agent: Option<&dyn crate::agents::Agent>, prompt: &str) -> Option<(String, String)> {
+    let a = agent?;
+    let req = crate::agents::AgentRequest {
+        prompt: prompt.to_string(),
+        system: Some("You merge results from several AI agents into one answer. Be concise and factual.".into()),
+        ..Default::default()
+    };
+    match a.invoke(req).await {
+        Ok(r) => Some((r.output, a.info().id.clone())),
+        Err(e) => {
+            tracing::warn!("synthesis by {} failed: {e:#}", a.info().id);
+            None
+        }
+    }
+}
+
+pub async fn synthesize(record: &SharedTask, sentie: Option<&SentieRuntime>, fallback: Option<Arc<dyn crate::agents::Agent>>) {
     let (task, steps, plan) = {
         let r = record.read().await;
         (r.task.clone(), r.steps.clone(), r.plan.clone())
@@ -224,8 +240,18 @@ pub async fn synthesize(record: &SharedTask, sentie: Option<&SentieRuntime>) {
             );
             match rt.chat(Some("You are Sentie, the Kiro Spaces orchestrator. Be concise and factual."), &prompt).await {
                 Ok(a) => (a, "sentie".to_string()),
-                Err(e) => (format!("{concat}\n> Synthesis by Sentie unavailable: {e}"), "concat".to_string()),
+                Err(e) => match synth_with_agent(fallback.as_deref(), &prompt).await {
+                    Some(r) => r,
+                    None => (format!("{concat}\n> Synthesis by Sentie unavailable: {e}"), "concat".to_string()),
+                },
             }
+        }
+        None if !single && ok > 0 && fallback.is_some() => {
+            let prompt = format!(
+                "Original task:\n{task}\n\nResults from the agents:\n\n{}\n\nWrite the final answer for the user: merge the results, keep concrete details (code, file names, decisions), and list any step that failed.",
+                clip(&concat, 12000)
+            );
+            synth_with_agent(fallback.as_deref(), &prompt).await.unwrap_or((concat, "concat".to_string()))
         }
         _ if single && ok == 1 => (steps.values().next().unwrap().output.clone(), "passthrough".to_string()),
         _ => (concat, "concat".to_string()),
@@ -280,7 +306,7 @@ mod tests {
         };
         let rec: SharedTask = Arc::new(RwLock::new(TaskRecord::new("t", "test")));
         execute(plan, reg, rec.clone(), 2, None).await;
-        synthesize(&rec, None).await;
+        synthesize(&rec, None, None).await;
         let r = rec.read().await;
         assert_eq!(r.steps["a"].output, "STEP A");
         assert!(r.steps["b"].output.contains("CONTEXT FROM PREVIOUS STEPS"), "b received a's output");

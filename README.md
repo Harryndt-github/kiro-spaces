@@ -95,6 +95,31 @@ Verdict theo đúng tiêu chí ECC: **Approve** (không CRITICAL/HIGH) · **Warn
 
 ![Harness](docs/ui-harness.png)
 
+### Claude, OpenAI, Gemini
+
+Ba agent `claude` (kind `anthropic`, Messages API gốc), `openai` và `gemini`
+(endpoint tương thích OpenAI của Google) đã khai báo sẵn trong
+`kspaces.example.toml`. Chỉ cần đặt khóa:
+
+```bash
+export ANTHROPIC_API_KEY=...   # Claude
+export OPENAI_API_KEY=...      # OpenAI
+export GEMINI_API_KEY=...      # Google AI Studio
+kspaces serve
+```
+
+- Mỗi agent có `model`, `max_tokens`; Claude có thêm `effort`
+  (`low`…`max`, mặc định `high`), OpenAI/Gemini có `temperature` (chỉ gửi khi đặt).
+- Claude bật sẵn *server-side fallbacks*: nếu model từ chối, API tự thử lại
+  bằng model dự phòng; lời từ chối còn lại được báo kèm category.
+- `orchestrator.fallback_planner = "claude"`: khi Sentie (GGUF) không chạy,
+  Claude lập kế hoạch và tổng hợp, GPT/Gemini/Kiro/Copilot thực thi song song.
+
+```bash
+kspaces run "Viết hàm slugify bằng Rust, tìm hiểu quy tắc slug Unicode, rồi review code" \
+  --agents claude,openai,gemini
+```
+
 ### Điều phối
 
 ```bash

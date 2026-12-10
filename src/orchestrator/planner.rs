@@ -288,6 +288,36 @@ pub fn topo_levels(subtasks: &[Subtask]) -> Option<Vec<Vec<String>>> {
     (done == subtasks.len()).then_some(levels)
 }
 
+fn plan_from_value(task: &str, planner: &str, v: &Value) -> Plan {
+    Plan {
+        task: task.into(),
+        planner: planner.into(),
+        rationale: v.get("rationale").and_then(Value::as_str).unwrap_or("").to_string(),
+        subtasks: v.get("subtasks").cloned().and_then(|s| serde_json::from_value(s).ok()).unwrap_or_default(),
+        fallback_reason: None,
+    }
+}
+
+/// Plan with a general LLM agent (Claude / GPT / Gemini) when Sentie is unavailable.
+/// The schema is given in the prompt; the reply is parsed leniently and validated.
+pub async fn plan_with_agent(
+    task: &str,
+    agents: &[AgentInfo],
+    planner: &dyn crate::agents::Agent,
+    max_subtasks: usize,
+) -> Result<Plan, String> {
+    let ids: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
+    let system = format!(
+        "{}\nReply with a single JSON object (no prose, no code fences) matching this JSON Schema:\n{}",
+        system_prompt(agents, max_subtasks).replacen("You are Sentie, the orchestrator", "You are the planner", 1),
+        plan_schema(&ids, max_subtasks)
+    );
+    let req = crate::agents::AgentRequest { prompt: format!("TASK:\n{task}"), system: Some(system), ..Default::default() };
+    let out = planner.invoke(req).await.map_err(|e| format!("planner agent: {e:#}"))?;
+    let v = crate::orchestrator::sentie::parse_json_loose(&out.output).map_err(|e| format!("planner agent: {e:#}"))?;
+    validate(plan_from_value(task, &planner.info().id, &v), agents, max_subtasks)
+}
+
 /// Plan with Sentie, falling back to the heuristic planner.
 pub async fn plan(task: &str, agents: &[AgentInfo], sentie: Option<&SentieRuntime>, max_subtasks: usize) -> Plan {
     if agents.is_empty() {
@@ -304,23 +334,10 @@ pub async fn plan(task: &str, agents: &[AgentInfo], sentie: Option<&SentieRuntim
         Some(rt) => {
             let ids: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
             match rt.chat_json(&system_prompt(agents, max_subtasks), &format!("TASK:\n{task}"), &plan_schema(&ids, max_subtasks)).await {
-                Ok(v) => {
-                    let parsed = Plan {
-                        task: task.into(),
-                        planner: "sentie".into(),
-                        rationale: v.get("rationale").and_then(Value::as_str).unwrap_or("").to_string(),
-                        subtasks: v
-                            .get("subtasks")
-                            .cloned()
-                            .and_then(|s| serde_json::from_value(s).ok())
-                            .unwrap_or_default(),
-                        fallback_reason: None,
-                    };
-                    match validate(parsed, agents, max_subtasks) {
-                        Ok(p) => return p,
-                        Err(e) => e,
-                    }
-                }
+                Ok(v) => match validate(plan_from_value(task, "sentie", &v), agents, max_subtasks) {
+                    Ok(p) => return p,
+                    Err(e) => e,
+                },
                 Err(e) => format!("{e:#}"),
             }
         }
