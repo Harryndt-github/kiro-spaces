@@ -64,9 +64,9 @@ capabilities = ["teams", "docs", "research"]
 # ── Frontier LLM agents ────────────────────────────────────────────────
 # Two ways in for each provider:
 #   API agents  (claude, openai, gemini)  — need an API key, best for production.
-#   CLI agents  (claude-cli, codex-cli, gemini-cli) — reuse the subscription you
-#   sign in to with your Google/Gmail account; run on your own machine only.
-# Recommended start: Gemini by API key (free tier at aistudio.google.com),
+#   CLI agents  (claude-cli, codex-cli) — reuse the subscription you sign in to
+#   with your Google/Gmail account; run on your own machine only.
+# Recommended start: Gemini by API key (aistudio.google.com → Get API key),
 # Claude and OpenAI through their CLIs. Check with `kspaces agents --health`.
 
 # Claude via the Anthropic Messages API (key in ANTHROPIC_API_KEY).
@@ -91,11 +91,13 @@ capabilities = ["code", "test", "data", "general"]
 description = "OpenAI GPT: coding, tests, data analysis."
 
 # Google Gemini through its OpenAI-compatible endpoint (key in GEMINI_API_KEY).
+# `gemini-flash-latest` follows Google's newest Flash model; pin an id from
+# `kspaces models gemini` for stable behaviour.
 [[agents]]
 id = "gemini"
 kind = "gemini"
 name = "Google Gemini"
-model = "gemini-2.5-flash"
+model = "gemini-flash-latest"
 capabilities = ["research", "docs", "general"]
 description = "Google Gemini: research, long documents, summaries."
 
@@ -128,12 +130,14 @@ capabilities = ["code", "test", "data", "general"]
 description = "OpenAI models through the Codex CLI and your ChatGPT subscription."
 timeout_secs = 600
 
-# Gemini CLI, signed in with your Google account (run `gemini` once and choose
-# "Login with Google"). Read-only plan mode; prompt on stdin, -p appends to it.
+# Gemini CLI. Since 2026-06-18 Google no longer serves personal Google accounts
+# ("Login with Google") in Gemini CLI; use the `gemini` API agent above instead.
+# Only useful with a Code Assist Standard/Enterprise account or a paid API key.
 [[agents]]
 id = "gemini-cli"
 kind = "process"
 name = "Gemini (Gemini CLI)"
+enabled = false
 emoji = "♊"
 command = "gemini"
 args = ["--approval-mode", "plan", "--output-format", "text", "-p", "Answer the request above."]

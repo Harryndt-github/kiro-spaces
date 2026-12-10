@@ -95,16 +95,37 @@ impl Agent for OpenAiAgent {
     }
 
     async fn health(&self) -> Health {
+        if self.api_key().is_none() {
+            if let Some(k) = self.cfg.api_key_env.as_deref() {
+                return Health::down(format!("set {k}"));
+            }
+        }
+        match self.models().await {
+            Ok(ids) => {
+                let m = self.cfg.model.clone().unwrap_or_default();
+                if ids.contains(&m) {
+                    Health::up(format!("{m} available"))
+                } else {
+                    Health::up(format!("key ok; `{m}` not in the model list (alias?) — see `kspaces models {}`", self.info.id))
+                }
+            }
+            Err(e) => Health::down(format!("{e:#}")),
+        }
+    }
+
+    async fn models(&self) -> Result<Vec<String>> {
         let url = format!("{}/models", self.cfg.base_url.as_deref().unwrap_or("").trim_end_matches('/'));
-        let mut rb = self.client.get(&url).timeout(std::time::Duration::from_secs(5));
+        let mut rb = self.client.get(&url).timeout(std::time::Duration::from_secs(15));
         if let Some(k) = self.api_key() {
             rb = rb.bearer_auth(k);
         }
-        match rb.send().await {
-            Ok(r) if r.status().is_success() => Health::up(format!("{url} ok")),
-            Ok(r) => Health::down(format!("{url} -> {}", r.status())),
-            Err(e) => Health::down(e.to_string()),
+        let r = rb.send().await.with_context(|| format!("GET {url}"))?;
+        let status = r.status();
+        let text = r.text().await.unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!("{url} -> {status}: {}", redact_key_echo(text.chars().take(300).collect::<String>().trim()));
         }
+        Ok(super::model_ids(&serde_json::from_str(&text)?))
     }
 
     async fn invoke(&self, req: AgentRequest) -> Result<AgentResponse> {

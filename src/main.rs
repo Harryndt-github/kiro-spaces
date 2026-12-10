@@ -41,6 +41,8 @@ enum Cmd {
     },
     /// Send one prompt to one agent
     Ask { agent: String, prompt: Vec<String> },
+    /// List the model ids an API agent (claude, openai, gemini) can use
+    Models { agent: String },
     /// Show how Sentie would split and route a task
     Plan { task: Vec<String> },
     /// Plan, run across agents and print the merged answer
@@ -237,6 +239,12 @@ async fn dispatch(cmd: Cmd, hub: Arc<Hub>) -> Result<()> {
         Cmd::Ask { agent, prompt } => {
             let r = hub.registry.invoke(&agent, AgentRequest::text(prompt.join(" "))).await?;
             println!("{}", r.output);
+        }
+        Cmd::Models { agent } => {
+            let a = hub.registry.get(&agent).await.ok_or_else(|| anyhow::anyhow!("no agent '{agent}'"))?;
+            for id in a.models().await? {
+                println!("{id}");
+            }
         }
         Cmd::Plan { task } => {
             let p = hub.plan(&task.join(" "), None).await;

@@ -161,7 +161,22 @@ pub trait Agent: Send + Sync {
     async fn tools(&self) -> Result<Vec<ToolInfo>> {
         Ok(vec![])
     }
+    /// Model ids offered by the agent's provider (API agents only).
+    async fn models(&self) -> Result<Vec<String>> {
+        anyhow::bail!("agent '{}' cannot list models", self.info().id)
+    }
     async fn shutdown(&self) {}
+}
+
+/// Model ids from an OpenAI/Anthropic-style `{"data":[{"id":...}]}` listing.
+/// Gemini prefixes ids with `models/`; that prefix is dropped.
+pub fn model_ids(v: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = v["data"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| m["id"].as_str()).map(|s| s.trim_start_matches("models/").to_string()).collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids
 }
 
 pub(crate) fn timeout_of(cfg: &AgentConfig, default_secs: u64) -> Duration {

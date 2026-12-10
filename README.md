@@ -103,15 +103,18 @@ Mỗi hãng có hai cách kết nối, trộn được trong cùng một task:
 |---|---|---|
 | `claude-cli` | Claude Code CLI | `claude auth login` (gói Claude.ai Pro/Max) |
 | `codex-cli` | OpenAI Codex CLI | `codex login` (tài khoản ChatGPT) |
-| `gemini-cli` | Gemini CLI | chạy `gemini`, chọn *Login with Google* |
 | `claude` | Anthropic API | `ANTHROPIC_API_KEY` (console.anthropic.com) |
 | `openai` | OpenAI API | `OPENAI_API_KEY` (platform.openai.com) |
-| `gemini` | Gemini API | `GEMINI_API_KEY` (aistudio.google.com, có gói miễn phí) |
+| `gemini` | Gemini API | `GEMINI_API_KEY` (aistudio.google.com → *Get API key*) |
 
 - Agent CLI dùng lại gói đang đăng nhập bằng tài khoản Google/Gmail, không cần
   API key. Chỉ chạy được trên máy cá nhân, bị giới hạn lượt của gói cá nhân;
   nên chuyển sang agent API khi đưa vào vận hành doanh nghiệp.
-- Cấu hình mẫu: Gemini qua API key miễn phí, Claude và OpenAI qua CLI.
+- Gemini dùng API key: từ 18/6/2026 Google ngừng phục vụ tài khoản Google cá
+  nhân trong Gemini CLI (lỗi "This client is no longer supported for Gemini
+  Code Assist for individuals"), nên agent `gemini-cli` để tắt.
+  Xem model dùng được với key của bạn: `kspaces models gemini`.
+- Cấu hình mẫu: Gemini qua API key, Claude và OpenAI qua CLI.
   `claude`/`openai` (API) để `enabled = false` cho tới khi có khóa.
 - Kiểm tra agent nào sẵn sàng (CLI đã đăng nhập, khóa hợp lệ):
 

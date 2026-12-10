@@ -421,6 +421,10 @@ async fn claude_plans_gpt_and_gemini_work_claude_merges() {
         .route("/v1/messages", post(anthropic_messages))
         .route("/v1/chat/completions", post(compat_chat))
         .route("/gemini/chat/completions", post(compat_chat))
+        .route(
+            "/gemini/models",
+            get(|| async { Json(json!({"object": "list", "data": [{"id": "models/gemini-flash-latest"}, {"id": "models/gemini-pro-latest"}]})) }),
+        )
         .with_state(l.clone());
     let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock = format!("http://{}", lis.local_addr().unwrap());
@@ -449,7 +453,7 @@ capabilities = ["code"]
 id = "gemini"
 kind = "gemini"
 base_url = "{mock}/gemini"
-model = "gemini-2.5-flash"
+model = "gemini-flash-latest"
 api_key_env = "KS_TEST_GEMINI_KEY"
 capabilities = ["research"]
 "#
@@ -460,6 +464,8 @@ capabilities = ["research"]
         "endpoint = \"http://127.0.0.1:9/v1\"\nfallback_planner = \"claude\"",
     );
     let hub = hub_with(d.path(), &text).await;
+    let gem_agent = hub.registry.get("gemini").await.unwrap();
+    assert_eq!(gem_agent.models().await.unwrap(), vec!["gemini-flash-latest", "gemini-pro-latest"]);
     let only = Some(vec!["claude".to_string(), "openai".to_string(), "gemini".to_string()]);
     let rec = hub.submit("Write a slugify function, research slug rules, review it", "test", only, true, false).await;
     let r = rec.read().await;

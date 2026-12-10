@@ -133,6 +133,17 @@ impl Agent for AnthropicAgent {
         }
     }
 
+    async fn models(&self) -> Result<Vec<String>> {
+        let url = format!("{}/v1/models?limit=1000", self.base());
+        let r = self.request(self.client.get(&url).timeout(Duration::from_secs(15)))?.send().await?;
+        let status = r.status();
+        let v: Value = r.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            anyhow::bail!("{url} -> {status}: {}", v["error"]["message"].as_str().unwrap_or(""));
+        }
+        Ok(super::model_ids(&v))
+    }
+
     async fn invoke(&self, req: AgentRequest) -> Result<AgentResponse> {
         let start = Instant::now();
         let url = format!("{}/v1/messages", self.base());
