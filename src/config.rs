@@ -111,8 +111,8 @@ pub struct OrchestratorConfig {
     pub synthesize: bool,
     pub startup_timeout_secs: u64,
     pub request_timeout_secs: u64,
-    /// Agent that plans (and synthesizes) when the Sentie model is not reachable,
-    /// e.g. "claude". Unset → keyword heuristic.
+    /// Agents that plan (and synthesize) when the Sentie model is not reachable,
+    /// tried in order, comma separated: e.g. "claude, claude-cli". Unset → keyword heuristic.
     pub fallback_planner: Option<String>,
 }
 
@@ -291,6 +291,13 @@ pub struct AgentConfig {
     /// anthropic: `output_config.effort` (low | medium | high | xhigh | max; default high).
     #[serde(default)]
     pub effort: Option<String>,
+    /// process: command (argv) whose success means the agent is ready, e.g. a
+    /// CLI's login-status command. Unset → only check that `command` exists.
+    #[serde(default)]
+    pub health_command: Option<Vec<String>>,
+    /// process: regex the health command's output must match (e.g. `"loggedIn":\s*true`).
+    #[serde(default)]
+    pub health_expect: Option<String>,
 
     // mcp
     #[serde(default)]
@@ -353,6 +360,8 @@ impl AgentConfig {
             temperature: None,
             max_tokens: None,
             effort: None,
+            health_command: None,
+            health_expect: None,
             url: None,
             tool: None,
             prompt_arg: None,

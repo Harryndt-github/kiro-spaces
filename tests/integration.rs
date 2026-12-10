@@ -486,3 +486,58 @@ capabilities = ["research"]
     assert_eq!(gem.1["authorization"], "Bearer gemini-test");
     hub.shutdown().await;
 }
+
+#[tokio::test]
+async fn planner_chain_skips_unusable_planner_and_uses_cli_agent() {
+    set_env();
+    let (mock, _m) = start_mock().await;
+    let d = tempfile::tempdir().unwrap();
+    // A CLI-style agent: plans when asked for JSON, otherwise answers.
+    let script = d.path().join("fake-cli.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+  *"JSON Schema"*) echo '{"rationale":"one step","subtasks":[{"id":"a","title":"A","instruction":"Say hi","agent":"fake-cli","depends_on":[]}]}' ;;
+  *) echo "FAKE-CLI: $(printf '%s' "$input" | tail -n 1)" ;;
+esac
+"#,
+    )
+    .unwrap();
+    let extra = format!(
+        r#"
+[[agents]]
+id = "claude"
+kind = "anthropic"
+base_url = "http://127.0.0.1:9"
+model = "claude-opus-5-5"
+api_key_env = "KS_TEST_NO_SUCH_KEY"
+
+[[agents]]
+id = "fake-cli"
+kind = "process"
+command = "sh"
+args = ["{}"]
+health_command = ["sh", "-c", "echo '{{\"loggedIn\": true}}'"]
+health_expect = '"loggedIn":\s*true'
+"#,
+        script.display()
+    );
+    let text = config(d.path(), &mock, &extra).replace(
+        &format!("endpoint = \"{mock}/v1\""),
+        "endpoint = \"http://127.0.0.1:9/v1\"\nfallback_planner = \"claude, fake-cli\"",
+    );
+    let hub = hub_with(d.path(), &text).await;
+    let h = hub.registry.get("fake-cli").await.unwrap().health().await;
+    assert!(h.detail.contains("loggedIn"), "{}", h.detail);
+    let only = Some(vec!["claude".to_string(), "fake-cli".to_string()]);
+    let rec = hub.submit("Say hi", "test", only, true, false).await;
+    let r = rec.read().await;
+    let plan = r.plan.as_ref().unwrap();
+    assert_eq!(plan.planner, "fake-cli", "{:?}", plan.fallback_reason);
+    assert!(plan.fallback_reason.as_deref().unwrap().contains("no Claude credentials"));
+    assert_eq!(r.steps["a"].output, "FAKE-CLI: Say hi");
+    assert_eq!(r.status, TaskStatus::Done);
+    hub.shutdown().await;
+}

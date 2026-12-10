@@ -277,7 +277,7 @@ impl Hub {
         let max = self.cfg.orchestrator.max_subtasks;
         let mut p = planner::plan(task, &agents, self.sentie_opt(), max).await;
         if p.planner == "heuristic" {
-            if let Some(fb) = self.fallback_planner().await {
+            for fb in self.fallback_planners().await {
                 match planner::plan_with_agent(task, &agents, fb.as_ref(), max).await {
                     Ok(mut ap) => {
                         ap.fallback_reason = p.fallback_reason.take();
@@ -290,10 +290,16 @@ impl Hub {
         p
     }
 
-    /// LLM agent used for planning/synthesis when Sentie is unreachable.
-    async fn fallback_planner(&self) -> Option<Arc<dyn crate::agents::Agent>> {
-        let id = self.cfg.orchestrator.fallback_planner.as_deref()?;
-        self.registry.get(id).await
+    /// LLM agents (in order) used for planning/synthesis when Sentie is unreachable.
+    async fn fallback_planners(&self) -> Vec<Arc<dyn crate::agents::Agent>> {
+        let ids = self.cfg.orchestrator.fallback_planner.as_deref().unwrap_or("");
+        let mut v = Vec::new();
+        for id in ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(a) = self.registry.get(id).await {
+                v.push(a);
+            }
+        }
+        v
     }
 
     /// Plan + execute + synthesize. Returns immediately unless `wait`.
@@ -320,7 +326,7 @@ impl Hub {
                 let wd = Some(hub.cfg.base_dir.clone());
                 orchestrator::execute(plan, hub.registry.clone(), rec2.clone(), hub.cfg.orchestrator.max_parallel, wd).await;
                 let sentie = if hub.cfg.orchestrator.synthesize { hub.sentie_opt() } else { None };
-                let fb = if hub.cfg.orchestrator.synthesize { hub.fallback_planner().await } else { None };
+                let fb = if hub.cfg.orchestrator.synthesize { hub.fallback_planners().await } else { Vec::new() };
                 orchestrator::synthesize(&rec2, sentie, fb).await;
             }
             hub.persist(&rec2).await;

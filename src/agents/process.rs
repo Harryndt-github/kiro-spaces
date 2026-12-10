@@ -125,18 +125,48 @@ impl Agent for ProcessAgent {
 
     async fn health(&self) -> Health {
         match self.cfg.command.as_deref() {
-            Some(c) if which(c).is_some() => Health::up(format!("{c} found")),
-            Some(c) => Health::down(format!("{c} not found on PATH")),
-            None => Health::down("no command configured"),
+            Some(c) if which(c).is_some() => {}
+            Some(c) => return Health::down(format!("{c} not found on PATH")),
+            None => return Health::down("no command configured"),
+        }
+        let Some((prog, args)) = self.cfg.health_command.as_deref().and_then(|v| v.split_first()) else {
+            return Health::up(format!("{} found", self.cfg.command.as_deref().unwrap_or("")));
+        };
+        let out = match run_capture(prog, args, &self.cfg.env, None, None, std::time::Duration::from_secs(20)).await {
+            Ok(o) => o,
+            Err(e) => return Health::down(format!("{prog}: {e:#}")),
+        };
+        let text = strip_ansi(&format!("{}\n{}", out.stdout, out.stderr));
+        let first = text.lines().map(str::trim).find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("").chars().take(160).collect::<String>();
+        let expected = match self.cfg.health_expect.as_deref().map(regex::Regex::new) {
+            None => true,
+            Some(Ok(re)) => re.is_match(&text),
+            Some(Err(e)) => return Health::down(format!("bad health_expect: {e}")),
+        };
+        if out.success() && expected && !out.timed_out {
+            Health::up(format!("ready: {first}"))
+        } else {
+            Health::down(format!("not ready (sign in?): {first}"))
         }
     }
 
     async fn invoke(&self, req: AgentRequest) -> Result<AgentResponse> {
         let start = Instant::now();
         let program = self.cfg.command.as_deref().ok_or_else(|| anyhow!("no command configured"))?;
-        let prompt = req.full_prompt();
+        let system = req.system.clone().or_else(|| self.cfg.system_prompt.clone()).unwrap_or_default();
+        let sys_templated = self.cfg.args.iter().any(|a| a.contains("{system}"));
+        let mut prompt = req.full_prompt();
+        if !sys_templated && !system.trim().is_empty() {
+            // CLIs without a system-prompt flag get the instructions inline.
+            prompt = format!("{}\n\n---\n\n{prompt}", system.trim());
+        }
         let templated = self.cfg.args.iter().any(|a| a.contains("{prompt}"));
-        let args: Vec<String> = self.cfg.args.iter().map(|a| a.replace("{prompt}", &prompt)).collect();
+        let args: Vec<String> = self
+            .cfg
+            .args
+            .iter()
+            .map(|a| a.replace("{system}", &system).replace("{prompt}", &prompt))
+            .collect();
         let workdir = req.workdir.clone().or_else(|| self.cfg.workdir.clone());
         let out = run_capture(
             program,
@@ -193,5 +223,42 @@ mod tests {
             .await
             .unwrap();
         assert!(out.timed_out);
+    }
+
+    fn sh_agent(script: &str, health: Option<(&str, &str)>) -> ProcessAgent {
+        let mut cfg = AgentConfig::new("sh", AgentKind::Process);
+        cfg.command = Some("sh".into());
+        cfg.args = vec!["-c".into(), script.into()];
+        if let Some((cmd, expect)) = health {
+            cfg.health_command = Some(vec!["sh".into(), "-c".into(), cmd.into()]);
+            cfg.health_expect = (!expect.is_empty()).then(|| expect.to_string());
+        }
+        let info = AgentInfo::from_config(&cfg, "test");
+        ProcessAgent::new(cfg, info)
+    }
+
+    #[tokio::test]
+    async fn health_command_and_expectation() {
+        use crate::agents::HealthState;
+        let ok = sh_agent("cat", Some((r#"echo '{"loggedIn": true}'"#, r#""loggedIn":\s*true"#)));
+        assert_eq!(ok.health().await.state, HealthState::Up);
+        let out = sh_agent("cat", Some((r#"echo '{"loggedIn": false}'"#, r#""loggedIn":\s*true"#)));
+        assert_eq!(out.health().await.state, HealthState::Down);
+        let fail = sh_agent("cat", Some(("echo Not logged in; exit 1", "")));
+        let h = fail.health().await;
+        assert_eq!(h.state, HealthState::Down);
+        assert!(h.detail.contains("Not logged in"), "{}", h.detail);
+    }
+
+    #[tokio::test]
+    async fn system_prompt_inline_or_templated() {
+        let req = AgentRequest { prompt: "TASK".into(), system: Some("RULES".into()), ..Default::default() };
+        let inline = sh_agent("cat", None).invoke(req.clone()).await.unwrap().output;
+        assert_eq!(inline, "RULES\n\n---\n\nTASK");
+        let mut cfg = AgentConfig::new("t", AgentKind::Process);
+        cfg.command = Some("sh".into());
+        cfg.args = vec!["-c".into(), "printf '%s|' \"$0\"; cat".into(), "{system}".into()];
+        let a = ProcessAgent::new(cfg.clone(), AgentInfo::from_config(&cfg, "test"));
+        assert_eq!(a.invoke(req).await.unwrap().output, "RULES|TASK");
     }
 }

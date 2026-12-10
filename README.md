@@ -97,27 +97,40 @@ Verdict theo đúng tiêu chí ECC: **Approve** (không CRITICAL/HIGH) · **Warn
 
 ### Claude, OpenAI, Gemini
 
-Ba agent `claude` (kind `anthropic`, Messages API gốc), `openai` và `gemini`
-(endpoint tương thích OpenAI của Google) đã khai báo sẵn trong
-`kspaces.example.toml`. Chỉ cần đặt khóa:
+Mỗi hãng có hai cách kết nối, trộn được trong cùng một task:
+
+| Agent | Cách | Đăng nhập / khóa |
+|---|---|---|
+| `claude-cli` | Claude Code CLI | `claude auth login` (gói Claude.ai Pro/Max) |
+| `codex-cli` | OpenAI Codex CLI | `codex login` (tài khoản ChatGPT) |
+| `gemini-cli` | Gemini CLI | chạy `gemini`, chọn *Login with Google* |
+| `claude` | Anthropic API | `ANTHROPIC_API_KEY` (console.anthropic.com) |
+| `openai` | OpenAI API | `OPENAI_API_KEY` (platform.openai.com) |
+| `gemini` | Gemini API | `GEMINI_API_KEY` (aistudio.google.com, có gói miễn phí) |
+
+- Agent CLI dùng lại gói đang đăng nhập bằng tài khoản Google/Gmail, không cần
+  API key. Chỉ chạy được trên máy cá nhân, bị giới hạn lượt của gói cá nhân;
+  nên chuyển sang agent API khi đưa vào vận hành doanh nghiệp.
+- Cấu hình mẫu: Gemini qua API key miễn phí, Claude và OpenAI qua CLI.
+  `claude`/`openai` (API) để `enabled = false` cho tới khi có khóa.
+- Kiểm tra agent nào sẵn sàng (CLI đã đăng nhập, khóa hợp lệ):
 
 ```bash
-export ANTHROPIC_API_KEY=...   # Claude
-export OPENAI_API_KEY=...      # OpenAI
-export GEMINI_API_KEY=...      # Google AI Studio
-kspaces serve
+kspaces agents --health
 ```
 
-- Mỗi agent có `model`, `max_tokens`; Claude có thêm `effort`
+- `orchestrator.fallback_planner = "claude, claude-cli, codex-cli, gemini"`:
+  khi Sentie (GGUF) không chạy, agent đầu tiên dùng được trong danh sách sẽ lập
+  kế hoạch và tổng hợp kết quả.
+- Agent `process` nhận `health_command`/`health_expect` để kiểm tra đăng nhập,
+  và `{system}` trong `args` để truyền system prompt (nếu không có, system prompt
+  được ghép vào đầu prompt).
+- Claude API bật sẵn *server-side fallbacks*; Claude có `effort`
   (`low`…`max`, mặc định `high`), OpenAI/Gemini có `temperature` (chỉ gửi khi đặt).
-- Claude bật sẵn *server-side fallbacks*: nếu model từ chối, API tự thử lại
-  bằng model dự phòng; lời từ chối còn lại được báo kèm category.
-- `orchestrator.fallback_planner = "claude"`: khi Sentie (GGUF) không chạy,
-  Claude lập kế hoạch và tổng hợp, GPT/Gemini/Kiro/Copilot thực thi song song.
 
 ```bash
-kspaces run "Viết hàm slugify bằng Rust, tìm hiểu quy tắc slug Unicode, rồi review code" \
-  --agents claude,openai,gemini
+kspaces run --agents claude-cli,codex-cli,gemini \
+  "Viết hàm slugify bằng Rust, tìm hiểu quy tắc slug Unicode, rồi review code"
 ```
 
 ### Điều phối
