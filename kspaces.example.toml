@@ -168,7 +168,10 @@ kind = "process"
 name = "Gemini (Antigravity CLI)"
 emoji = "🪐"
 command = "agy"
-args = ["-p", "{prompt}", "--output-format", "text"]
+# --print-timeout stops agy before Kiro Spaces' own timeout if it ever hangs
+# without a terminal. Add "--project", "<id>" to pick its project explicitly.
+args = ["-p", "{prompt}", "--output-format", "text", "--print-timeout", "540s"]
+quota_command = ["agy", "usage"]        # "Provider quota" button / `kspaces usage --quota`
 capabilities = ["research", "docs", "general"]
 description = "Gemini through the Antigravity CLI and your Google account."
 timeout_secs = 600
