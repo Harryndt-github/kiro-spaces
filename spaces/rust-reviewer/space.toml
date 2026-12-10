@@ -1,0 +1,15 @@
+[space]
+title = "ECC Rust Reviewer"
+emoji = "🦀"
+sdk = "ecc"
+description = "ECC rust-reviewer persona (ownership, lifetimes, unsafe, error handling) running on the local Sentie model."
+tags = ["ecc", "review", "rust"]
+color_from = "orange"
+color_to = "red"
+pinned = true
+
+[agent]
+kind = "persona"
+persona = "rust-reviewer"
+backend = "sentie"
+capabilities = ["review", "rust"]

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiro Spaces</title>
+<style>
+:root{--bg:#0b0d12;--panel:#12151d;--panel2:#181c26;--line:#252a37;--text:#e6e8ee;--muted:#8a91a3;--accent:#8b5cf6;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--info:#38bdf8}
+@media (prefers-color-scheme: light){:root{--bg:#f6f7fb;--panel:#fff;--panel2:#f1f3f8;--line:#e2e5ee;--text:#151821;--muted:#5d6475}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:2}
+header h1{font-size:17px;margin:0;white-space:nowrap}header h1 span{color:var(--accent)}
+nav{display:flex;gap:4px;flex-wrap:wrap}nav button{background:none;border:0;color:var(--muted);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit}
+nav button.on,nav button:hover{background:var(--panel2);color:var(--text)}
+#pill{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
+main{padding:24px;max-width:1280px;margin:0 auto}section{display:none}section.on{display:block}
+h2{font-size:15px;margin:0 0 12px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.cover{height:84px;display:flex;align-items:center;justify-content:center;font-size:38px;position:relative}
+.cover .badge{position:absolute;top:8px;right:8px}.body{padding:12px 14px;flex:1;display:flex;flex-direction:column;gap:6px}
+.title{font-weight:600}.desc{color:var(--muted);font-size:13px;flex:1}.meta{display:flex;gap:6px;flex-wrap:wrap}
+.tag{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+.badge{font-size:11px;padding:2px 8px;border-radius:99px;font-weight:600;background:#0008;color:#fff}
+.s-running,.h-up{color:var(--ok)}.s-error,.h-down{color:var(--bad)}.s-starting,.h-unknown{color:var(--warn)}
+button.b,a.b{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;text-decoration:none}
+button.p{background:var(--accent);border-color:var(--accent);color:#fff}button.b:disabled{opacity:.5;cursor:default}
+input,textarea,select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+textarea{width:100%;min-height:90px;resize:vertical}input.wide{flex:1;min-width:220px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+pre,.md{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:520px;margin:0}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500;font-size:12px}
+.steps{display:flex;flex-direction:column;gap:8px}.step{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2)}
+.step .hd{display:flex;gap:8px;align-items:center}.step .st{margin-left:auto;font-size:12px}
+.st-done{color:var(--ok)}.st-failed{color:var(--bad)}.st-running{color:var(--info)}.st-skipped,.st-pending{color:var(--muted)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media (max-width:900px){.two{grid-template-columns:1fr}}
+.muted{color:var(--muted)}.sev-CRITICAL{color:var(--bad);font-weight:700}.sev-HIGH{color:var(--warn);font-weight:700}.sev-MEDIUM{color:var(--info)}.sev-LOW{color:var(--muted)}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;width:min(900px,92vw);padding:18px}dialog::backdrop{background:#0009}
+.kv{display:grid;grid-template-columns:180px 1fr;gap:6px 12px}.kv div:nth-child(odd){color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>🛰️ Kiro <span>Spaces</span></h1>
+  <nav id="nav">
+    <button data-t="spaces" class="on">Spaces</button>
+    <button data-t="agents">Agents</button>
+    <button data-t="orchestrate">Orchestrate</button>
+    <button data-t="harness">Harness</button>
+    <button data-t="ecc">ECC catalog</button>
+    <button data-t="integrate">Integrate</button>
+  </nav>
+  <div id="pill">…</div>
+</header>
+<main>
+<section id="spaces" class="on">
+  <div class="row"><h2 style="margin:0">Spaces</h2><span class="muted">Agent and app cards from <code>spaces/&lt;id&gt;/space.toml</code></span>
+    <input id="sq" placeholder="Filter…" style="margin-left:auto"><button class="b" onclick="reload()">Rescan</button></div>
+  <div id="spaceGrid" class="grid"></div>
+</section>
+
+<section id="agents">
+  <div class="row"><h2 style="margin:0">Agents</h2><span class="muted">Every backend behind one interface</span><button class="b" style="margin-left:auto" onclick="probeAll()">Check health</button></div>
+  <div class="panel" style="padding:0"><table id="agentTable"></table></div>
+  <div class="panel"><h2>Ask one agent</h2>
+    <div class="row"><select id="askAgent"></select><input id="askPrompt" class="wide" placeholder="Prompt…"><button class="b p" onclick="ask()">Send</button></div>
+    <pre id="askOut" class="muted">—</pre></div>
+</section>
+
+<section id="orchestrate">
+  <div class="two">
+    <div>
+      <div class="panel"><h2>Task</h2>
+        <textarea id="task" placeholder="e.g. Write a spec for SSO login, then implement it in the API, review it for security issues and announce it to the team in Teams"></textarea>
+        <div class="row" style="margin-top:8px"><button class="b" onclick="plan()">Plan only</button><button class="b p" onclick="runTask()">Plan &amp; run</button>
+          <label class="muted"><input type="checkbox" id="notify"> post result to Teams</label></div>
+        <div id="orchInfo" class="muted"></div></div>
+      <div class="panel"><h2>Plan</h2><div id="planBox" class="steps muted">No plan yet.</div></div>
+    </div>
+    <div>
+      <div class="panel"><h2>Result</h2><pre id="answer" class="muted">—</pre></div>
+      <div class="panel"><h2>Recent tasks</h2><table id="taskTable"></table></div>
+    </div>
+  </div>
+</section>
+
+<section id="harness">
+  <div class="two">
+    <div class="panel"><h2>🔍 Code review (ECC code-reviewer)</h2>
+      <div class="row"><input id="rvPath" class="wide" placeholder="repo path (default: hub workspace)"><input id="rvBase" placeholder="base ref (default HEAD)"></div>
+      <div class="row"><select id="rvBackend"></select><label class="muted"><input type="checkbox" id="rvLlm" checked> LLM pass</label><button class="b p" onclick="review()">Review diff</button></div>
+      <details><summary class="muted">…or paste a diff</summary><textarea id="rvDiff" placeholder="unified diff"></textarea></details>
+      <div id="rvOut" style="margin-top:10px"></div></div>
+    <div class="panel"><h2>🐞 Debug (ECC build-error-resolver)</h2>
+      <div class="row"><input id="dbCmd" class="wide" placeholder="cargo build  /  npm test  /  pytest -x"></div>
+      <div class="row"><input id="dbPath" class="wide" placeholder="working dir"><select id="dbBackend"></select><button class="b p" onclick="debugRun()">Run</button></div>
+      <pre id="dbOut" class="muted">—</pre></div>
+  </div>
+  <div class="panel"><h2>🧪 Agent eval (ECC agent-eval)</h2>
+    <div class="row"><input id="evSuite" class="wide" placeholder="suite path, e.g. spaces/my-agent/eval.toml"><input id="evAgents" class="wide" placeholder="agents, comma separated"><button class="b p" onclick="evalRun()">Run eval</button></div>
+    <pre id="evOut" class="muted">—</pre></div>
+</section>
+
+<section id="ecc">
+  <div class="row"><h2 style="margin:0">ECC harness</h2><span id="eccSrc" class="muted"></span>
+    <select id="eccKind" style="margin-left:auto"><option value="">all</option><option>agent</option><option>command</option><option>skill</option></select><input id="eccQ" placeholder="Search…"></div>
+  <div id="eccGrid" class="grid"></div>
+</section>
+
+<section id="integrate">
+  <div class="two">
+    <div class="panel"><h2>👻 Kiro</h2>
+      <p class="muted">Register this hub as an MCP server in a Kiro workspace and export ECC agents as steering files, Kiro CLI agents and hooks.</p>
+      <div class="row"><input id="kxTarget" class="wide" value="." placeholder="workspace path"><label class="muted"><input type="checkbox" id="kxRemote"> remote (HTTP)</label><button class="b p" onclick="kiroExport()">Export .kiro/</button></div>
+      <pre id="kxOut">// .kiro/settings/mcp.json (stdio)
+{ "mcpServers": { "kiro-spaces": { "command": "kspaces", "args": ["mcp"] } } }</pre></div>
+    <div class="panel"><h2>💬 Microsoft Teams</h2>
+      <div class="kv" id="teamsKv"></div>
+      <p class="muted">Outgoing webhook URL (Teams → hub): <code>https://&lt;public-host&gt;/integrations/teams/outgoing</code></p>
+      <div class="row"><input id="tnText" class="wide" placeholder="Message"><button class="b" onclick="teamsNotify()">Post to Teams</button></div>
+      <pre id="tnOut" class="muted">—</pre></div>
+  </div>
+  <div class="panel"><h2>🧭 Sentie orchestrator</h2><div class="kv" id="orchKv"></div>
+    <div class="row" style="margin-top:10px"><button class="b" onclick="orch('start')">Start llama-server</button><button class="b" onclick="orch('stop')">Stop</button></div></div>
+</section>
+</main>
+
+<dialog id="dlg"><div class="row"><h2 id="dlgTitle" style="margin:0"></h2><button class="b" style="margin-left:auto" onclick="dlg.close()">Close</button></div><pre id="dlgBody"></pre></dialog>
+
+<script>
+const $=s=>document.querySelector(s);
+const TOKEN=localStorage.getItem('kspacesToken');
+async function api(path,opt={}){
+  const h={'Content-Type':'application/json'}; if(TOKEN) h.Authorization='Bearer '+TOKEN;
+  const r=await fetch(path,{...opt,headers:h,body:opt.body?JSON.stringify(opt.body):undefined});
+  const j=await r.json().catch(()=>({error:r.statusText}));
+  if(!r.ok) throw new Error(j.error||r.statusText); return j;
+}
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// JS string argument safe inside an HTML attribute
+const A=s=>esc(JSON.stringify(String(s??'')));
+const COLORS={indigo:'#6366f1',pink:'#ec4899',purple:'#a855f7',blue:'#3b82f6',green:'#22c55e',yellow:'#eab308',red:'#ef4444',gray:'#6b7280',orange:'#f97316',teal:'#14b8a6'};
+const col=c=>COLORS[c]||c||'#6366f1';
+let AGENTS=[],SPACES=[];
+
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#nav button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.t));
+  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks();
+});
+
+async function loadStatus(detail){
+  try{const s=await api('/api/status');
+    const o=s.orchestrator;
+    $('#pill').innerHTML=`${s.agents} agents · ${s.spaces} spaces · Sentie <b class="${o.reachable?'h-up':'h-down'}">${o.reachable?'online':'offline'}</b>`;
+    $('#orchInfo').textContent=o.reachable?`Planner: Sentie at ${o.endpoint}`:`Sentie offline → heuristic planner (model ${o.model_present?'present':'missing'}: ${o.model_path})`;
+    if(detail){
+      $('#orchKv').innerHTML=Object.entries(o).map(([k,v])=>`<div>${esc(k)}</div><div>${esc(v)}</div>`).join('');
+      $('#teamsKv').innerHTML=`<div>Incoming webhook</div><div class="${s.teams.incoming_webhook?'h-up':'h-down'}">${s.teams.incoming_webhook?'configured':'not set'}</div><div>Outgoing secret</div><div class="${s.teams.outgoing_secret?'h-up':'h-down'}">${s.teams.outgoing_secret?'configured':'not set'}</div><div>Copilot agent</div><div>${AGENTS.some(a=>a.kind==='copilot-teams')?'registered':'—'}</div>`;
+    }
+    if(s.warnings?.length) console.warn(s.warnings);
+  }catch(e){$('#pill').textContent=e.message}
+}
+
+async function loadSpaces(){
+  SPACES=await api('/api/spaces'); renderSpaces();
+}
+function renderSpaces(){
+  const q=$('#sq').value.toLowerCase();
+  const cards=SPACES.filter(s=>!q||(s.id+s.title+s.description+s.tags.join()).toLowerCase().includes(q)).map(s=>`
+   <div class="card"><div class="cover" style="background:linear-gradient(135deg,${col(s.color_from)},${col(s.color_to)})">${esc(s.emoji)}
+     <span class="badge s-${esc(s.status)}">${esc(s.status)}</span></div>
+     <div class="body"><div class="title">${esc(s.title)}</div><div class="desc">${esc(s.description)}</div>
+     <div class="meta"><span class="tag">${esc(s.sdk)}</span>${s.agent_id?`<span class="tag">agent: ${esc(s.agent_id)}</span>`:''}${s.tags.filter(t=>t!==s.sdk).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
+     <div class="row" style="margin:6px 0 0">
+      ${s.has_app?(s.status==='running'||s.status==='starting'?`<button class="b" onclick="spaceAct(${A(s.id)},'stop')">Stop</button>`:`<button class="b p" onclick="spaceAct(${A(s.id)},'start')">Start</button>`):''}
+      ${s.app_url&&s.status==='running'?`<a class="b" href="${esc(s.app_url)}" target="_blank">Open ↗</a>`:''}
+      ${s.has_app?`<button class="b" onclick="spaceLogs(${A(s.id)})">Logs</button>`:''}
+      ${s.readme?`<button class="b" onclick="showReadme(${A(s.id)})">README</button>`:''}
+      ${s.agent_id?`<button class="b" onclick="pick(${A(s.agent_id)})">Ask</button>`:''}</div></div></div>`);
+  // agents that are not spaces get virtual cards
+  const spaceAgents=new Set(SPACES.map(s=>s.agent_id));
+  const virt=AGENTS.filter(a=>!spaceAgents.has(a.id)&&(!q||(a.id+a.name+a.description).toLowerCase().includes(q))).map(a=>`
+   <div class="card"><div class="cover" style="background:linear-gradient(135deg,#334155,${a.kind==='copilot-teams'?'#4f46e5':a.kind==='kiro-cli'?'#7c3aed':a.kind==='persona'?'#be185d':'#0f766e'})">${esc(a.emoji)}<span class="badge">${esc(a.source)}</span></div>
+     <div class="body"><div class="title">${esc(a.name)}</div><div class="desc">${esc(a.description)}</div>
+     <div class="meta"><span class="tag">${esc(a.kind)}</span>${a.mcp?'<span class="tag">MCP</span>':''}${a.capabilities.map(c=>`<span class="tag">${esc(c)}</span>`).join('')}</div>
+     <div class="row" style="margin:6px 0 0"><button class="b" onclick="pick(${A(a.id)})">Ask</button><button class="b" onclick="health(${A(a.id)},this)">Health</button></div></div></div>`);
+  $('#spaceGrid').innerHTML=cards.join('')+virt.join('')||'<p class="muted">No spaces yet — run <code>kspaces new my-agent</code>.</p>';
+}
+$('#sq').oninput=renderSpaces;
+async function spaceAct(id,a){try{await api(`/api/spaces/${encodeURIComponent(id)}/${a}`,{method:'POST'})}catch(e){alert(e.message)} setTimeout(loadSpaces,400)}
+async function spaceLogs(id){const l=await api(`/api/spaces/${encodeURIComponent(id)}/logs`);openDlg(`Logs · ${id}`,l.join('\n')||'(empty)')}
+function showReadme(id){const s=SPACES.find(x=>x.id===id);openDlg(s.title,s.readme)}
+function openDlg(t,b){$('#dlgTitle').textContent=t;$('#dlgBody').textContent=b;dlg.showModal()}
+
+async function loadAgents(){
+  AGENTS=await api('/api/agents');
+  $('#agentTable').innerHTML='<tr><th></th><th>Agent</th><th>Kind</th><th>Capabilities</th><th>Source</th><th>Health</th></tr>'+AGENTS.map(a=>`
+   <tr><td>${esc(a.emoji)}</td><td><b>${esc(a.id)}</b><div class="muted">${esc(a.description).slice(0,140)}</div></td><td>${esc(a.kind)}${a.mcp?' · MCP':''}</td>
+   <td>${a.capabilities.map(c=>`<span class="tag">${esc(c)}</span>`).join(' ')}</td><td>${esc(a.source)}</td><td id="h-${esc(a.id)}" class="muted">—</td></tr>`).join('');
+  const opts=AGENTS.map(a=>`<option value="${esc(a.id)}">${esc(a.emoji)} ${esc(a.id)}</option>`).join('');
+  $('#askAgent').innerHTML=opts; $('#rvBackend').innerHTML=opts; $('#dbBackend').innerHTML=opts;
+  if(AGENTS.some(a=>a.id==='ecc-code-reviewer')) $('#rvBackend').value='ecc-code-reviewer';
+  if(AGENTS.some(a=>a.id==='ecc-build-error-resolver')) $('#dbBackend').value='ecc-build-error-resolver';
+}
+async function health(id,btn){const c=document.getElementById('h-'+id);try{const h=await api(`/api/agents/${encodeURIComponent(id)}/health`);if(c){c.className='h-'+h.state;c.textContent=`${h.state}: ${h.detail}`}if(btn)btn.textContent=h.state}catch(e){if(c)c.textContent=e.message}}
+function probeAll(){AGENTS.forEach(a=>health(a.id))}
+function pick(id){document.querySelector('[data-t=agents]').click();$('#askAgent').value=id;$('#askPrompt').focus()}
+async function ask(){const id=$('#askAgent').value;$('#askOut').textContent='…';
+  try{const r=await api(`/api/agents/${encodeURIComponent(id)}/invoke`,{method:'POST',body:{prompt:$('#askPrompt').value}});$('#askOut').textContent=`[${r.agent_id} · ${r.elapsed_ms} ms]\n\n${r.output}`}catch(e){$('#askOut').textContent='Error: '+e.message}}
+
+function renderPlan(p,steps={}){
+  if(!p||!p.subtasks.length){$('#planBox').innerHTML='<span class="muted">No subtasks.</span>';return}
+  $('#planBox').classList.remove('muted');
+  $('#planBox').innerHTML=`<div class="muted">Planner: <b>${esc(p.planner)}</b> — ${esc(p.rationale)}${p.fallback_reason?`<br>fallback: ${esc(p.fallback_reason)}`:''}</div>`+p.subtasks.map(s=>{
+    const r=steps[s.id]||{status:'pending'};const a=AGENTS.find(x=>x.id===s.agent);
+    return `<div class="step"><div class="hd"><b>${esc(s.id)}</b> ${a?esc(a.emoji):''} <span class="tag">${esc(s.agent)}</span> ${esc(s.title)}<span class="st st-${r.status}">${r.status}${r.elapsed_ms?` · ${r.elapsed_ms} ms`:''}</span></div>
+     <div class="muted">${esc(s.instruction)}${s.depends_on.length?` · after ${s.depends_on.join(', ')}`:''}</div>${r.error?`<div class="sev-HIGH">${esc(r.error)}</div>`:''}</div>`}).join('');
+}
+async function plan(){try{renderPlan(await api('/api/plan',{method:'POST',body:{task:$('#task').value}}))}catch(e){alert(e.message)}}
+async function runTask(){
+  const t=$('#task').value;if(!t.trim())return;$('#answer').textContent='Planning…';
+  try{const r=await api('/api/tasks',{method:'POST',body:{task:t,notify_teams:$('#notify').checked}});poll(r.id)}catch(e){$('#answer').textContent=e.message}}
+async function poll(id){
+  const r=await api('/api/tasks/'+id);renderPlan(r.plan,r.steps);
+  if(r.status==='planning'||r.status==='running'){$('#answer').textContent=`${r.status}…`;setTimeout(()=>poll(id),800)}
+  else{$('#answer').textContent=r.answer||'(no answer)';loadTasks()}}
+async function loadTasks(){const ts=await api('/api/tasks');
+  $('#taskTable').innerHTML='<tr><th>When</th><th>Task</th><th>Source</th><th>Status</th></tr>'+ts.slice(0,15).map(t=>`<tr style="cursor:pointer" onclick="poll(${A(t.id)})"><td class="muted">${new Date(t.created_at).toLocaleTimeString()}</td><td>${esc(t.task).slice(0,90)}</td><td>${esc(t.source)}</td><td class="st-${t.status==='done'?'done':t.status==='failed'?'failed':'running'}">${t.status}</td></tr>`).join('')}
+
+function mdFindings(rep){
+  const f=rep.findings.map(x=>`<tr><td class="sev-${x.severity}">${x.severity}</td><td><code>${esc(x.file)}${x.line?':'+x.line:''}</code></td><td>${esc(x.rule)}<div class="muted">${esc(x.message)}</div>${x.snippet?`<code class="muted">${esc(x.snippet)}</code>`:''}</td></tr>`).join('');
+  return `<div class="row"><b>Verdict: <span class="${rep.verdict==='Block'?'sev-CRITICAL':rep.verdict==='Warning'?'sev-HIGH':'h-up'}">${rep.verdict}</span></b><span class="muted">${rep.files.length} files · +${rep.added_lines}/-${rep.removed_lines}</span></div>
+   ${f?`<table><tr><th>Severity</th><th>Where</th><th>Issue</th></tr>${f}</table>`:'<p class="h-up">No static findings.</p>'}
+   ${rep.llm_review?`<h2 style="margin-top:12px">LLM review · ${esc(rep.llm_agent)}</h2><pre>${esc(rep.llm_review)}</pre>`:''}${rep.llm_error?`<p class="muted">LLM pass skipped: ${esc(rep.llm_error)}</p>`:''}`}
+async function review(){$('#rvOut').innerHTML='<span class="muted">Reviewing…</span>';
+  const body={path:$('#rvPath').value||null,base:$('#rvBase').value||null,llm:$('#rvLlm').checked,backend:$('#rvBackend').value};
+  if($('#rvDiff').value.trim()) body.diff=$('#rvDiff').value;
+  try{const r=await api('/api/harness/review',{method:'POST',body});$('#rvOut').innerHTML=mdFindings(r.report)}catch(e){$('#rvOut').textContent=e.message}}
+async function debugRun(){$('#dbOut').textContent='Running…';
+  try{const r=await api('/api/harness/debug',{method:'POST',body:{command:$('#dbCmd').value,path:$('#dbPath').value||null,backend:$('#dbBackend').value}});$('#dbOut').textContent=r.markdown+'\n--- output tail ---\n'+r.report.output_tail}catch(e){$('#dbOut').textContent=e.message}}
+async function evalRun(){$('#evOut').textContent='Running…';
+  try{const r=await api('/api/harness/eval',{method:'POST',body:{suite:$('#evSuite').value,agents:$('#evAgents').value.split(',').map(s=>s.trim()).filter(Boolean)}});$('#evOut').textContent=r.markdown}catch(e){$('#evOut').textContent=e.message}}
+
+async function loadEcc(){
+  const k=$('#eccKind').value,q=$('#eccQ').value;
+  const r=await api(`/api/ecc?kind=${encodeURIComponent(k)}&q=${encodeURIComponent(q)}`);
+  $('#eccSrc').textContent=Object.entries(r.counts).map(([a,b])=>`${b} ${a}s`).join(' · ');
+  $('#eccGrid').innerHTML=r.items.slice(0,300).map(i=>`<div class="card"><div class="body"><div class="row" style="margin:0"><span class="tag">${esc(i.kind)}</span><span class="title">${esc(i.name)}</span></div>
+    <div class="desc">${esc(i.description).slice(0,220)}</div><div class="row" style="margin:0"><button class="b" onclick="eccShow(${A(i.kind)},${A(i.name)})">Open</button></div></div></div>`).join('');
+}
+$('#eccKind').onchange=loadEcc;let eccT;$('#eccQ').oninput=()=>{clearTimeout(eccT);eccT=setTimeout(loadEcc,250)};
+async function eccShow(k,n){const r=await api(`/api/ecc/${k}/${encodeURIComponent(n)}`);openDlg(`${k} · ${n}`,r.body)}
+
+async function kiroExport(){try{const r=await api('/api/kiro/export',{method:'POST',body:{target:$('#kxTarget').value,remote:$('#kxRemote').checked}});
+  $('#kxOut').textContent='// mcp.json entry\n'+JSON.stringify({mcpServers:{'kiro-spaces':r.mcp_entry}},null,2)+'\n\n// written\n'+r.written.join('\n')}catch(e){$('#kxOut').textContent=e.message}}
+async function teamsNotify(){try{await api('/api/teams/notify',{method:'POST',body:{text:$('#tnText').value}});$('#tnOut').textContent='Posted.'}catch(e){$('#tnOut').textContent=e.message}}
+async function orch(a){try{await api('/api/orchestrator/'+a,{method:'POST'})}catch(e){alert(e.message)}loadStatus(true)}
+async function reload(){await api('/api/reload',{method:'POST'});await boot()}
+
+async function boot(){await loadAgents();await loadSpaces();loadStatus()}
+boot();setInterval(()=>{loadStatus();if($('#spaces').classList.contains('on'))loadSpaces()},5000);
+</script>
+</body>
+</html>

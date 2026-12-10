@@ -1,0 +1,14 @@
+[space]
+title = "Docs site"
+emoji = "🌐"
+sdk = "app"
+description = "Static docs served by python http.server — an app Space, proxied at /spaces/docs-site/app/."
+tags = ["app", "docs"]
+color_from = "indigo"
+color_to = "purple"
+
+[app]
+command = "python3"
+args = ["-m", "http.server", "7871", "--bind", "127.0.0.1"]
+port = 7871
+autostart = false

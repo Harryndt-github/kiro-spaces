@@ -1,0 +1,8 @@
+name = "release-notes-smoke"
+trials = 2
+
+[[cases]]
+id = "bullets"
+prompt = "fix login timeout\nadd health endpoint"
+expect_contains = ["## Release notes", "Fix login timeout"]
+expect_regex = ["(?m)^- Add health endpoint$"]

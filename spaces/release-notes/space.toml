@@ -1,0 +1,15 @@
+[space]
+title = "Release notes writer"
+emoji = "📝"
+sdk = "agent"
+description = "Local Python agent: turns a list of changes (stdin) into Markdown release notes."
+tags = ["docs"]
+color_from = "teal"
+color_to = "blue"
+
+[agent]
+kind = "process"
+command = "python3"
+args = ["agent.py"]
+capabilities = ["docs"]
+cost = 0.2

@@ -1,0 +1,5 @@
+/target
+/kspaces.toml
+/.kspaces
+/models/*.gguf
+/vendor/

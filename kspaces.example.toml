@@ -1,0 +1,75 @@
+# Kiro Spaces configuration. Every key is optional; relative paths resolve
+# against this file's folder.
+
+[server]
+bind = "127.0.0.1:7860"          # same port as Hugging Face Spaces apps
+spaces_dir = "spaces"
+data_dir = ".kspaces"            # task log (tasks.jsonl)
+# api_token_env = "KSPACES_TOKEN"  # require `Authorization: Bearer $KSPACES_TOKEN` on /api and /mcp
+
+[orchestrator]
+# Local planner/router model, served by llama.cpp's llama-server.
+model_path = "models/Sentie1.0-3B.F16.gguf"
+model_alias = "sentie-1.0-3b"
+llama_server_bin = "llama-server"
+port = 8088
+ctx_size = 8192
+gpu_layers = 0                   # e.g. 99 to offload everything to the GPU
+autostart = true
+# endpoint = "http://gpu-box:8088/v1"   # use an already running server instead
+max_parallel = 4
+max_subtasks = 8
+synthesize = true
+
+[harness]
+# ecc_path = "vendor/ECC"        # `kspaces ecc sync` clones https://github.com/affaan-m/ECC here
+default_backend = "sentie"       # agent that runs ECC persona prompts
+personas = ["code-reviewer", "build-error-resolver", "security-reviewer", "planner"]
+allow_shell = true
+review_exclude = ["vendor/", "assets/ecc/"]   # vendored ECC docs contain intentional BAD examples
+
+[teams]
+outgoing_secret_env = "TEAMS_OUTGOING_SECRET"      # security token of the Teams outgoing webhook
+incoming_webhook_env = "TEAMS_INCOMING_WEBHOOK_URL" # Workflows / incoming webhook URL for results
+
+# Built-in agents `kiro` and `copilot-teams` exist by default; redeclare them
+# here to change their settings.
+
+[[agents]]
+id = "kiro"
+kind = "kiro-cli"
+name = "Kiro"
+command = "kiro-cli"
+args = ["chat", "--no-interactive", "--trust-all-tools"]
+# kiro_agent = "ecc-code-reviewer"   # a custom agent written by `kspaces kiro export`
+capabilities = ["code", "spec", "test", "debug", "tools"]
+workdir = "."
+timeout_secs = 900
+
+[[agents]]
+id = "copilot-teams"
+kind = "copilot-teams"
+name = "Microsoft 365 Copilot (Teams)"
+token_env = "MS_GRAPH_TOKEN"        # delegated Graph token of a Copilot-licensed user
+# or refresh automatically:
+# tenant_id = "<tenant-guid>"
+# client_id = "<app-registration-client-id>"
+# refresh_token_env = "MS_GRAPH_REFRESH_TOKEN"
+time_zone = "Asia/Ho_Chi_Minh"
+capabilities = ["teams", "docs", "research"]
+
+# Any OpenAI-compatible endpoint (Ollama, vLLM, LM Studio, OpenAI, Azure OpenAI):
+# [[agents]]
+# id = "qwen-coder"
+# kind = "openai"
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "qwen2.5-coder:7b"
+# capabilities = ["code", "review"]
+
+# Any MCP server:
+# [[agents]]
+# id = "github-mcp"
+# kind = "mcp-http"
+# url = "https://api.githubcopilot.com/mcp/"
+# api_key_env = "GITHUB_TOKEN"
+# capabilities = ["tools", "review"]
