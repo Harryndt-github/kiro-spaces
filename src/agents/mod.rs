@@ -197,6 +197,8 @@ pub fn strip_ansi(s: &str) -> String {
 #[derive(Default)]
 pub struct AgentRegistry {
     agents: RwLock<BTreeMap<String, Arc<dyn Agent>>>,
+    /// Agents that persona agents fall back to when their backend fails.
+    fallback_backends: RwLock<Vec<String>>,
 }
 
 impl AgentRegistry {
@@ -217,6 +219,14 @@ impl AgentRegistry {
             a.shutdown().await;
         }
         a
+    }
+
+    pub async fn set_fallback_backends(&self, ids: Vec<String>) {
+        *self.fallback_backends.write().await = ids;
+    }
+
+    pub async fn fallback_backends(&self) -> Vec<String> {
+        self.fallback_backends.read().await.clone()
     }
 
     pub async fn get(&self, id: &str) -> Option<Arc<dyn Agent>> {

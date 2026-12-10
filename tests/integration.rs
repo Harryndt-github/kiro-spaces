@@ -436,6 +436,8 @@ async fn claude_plans_gpt_and_gemini_work_claude_merges() {
         .route("/v1/messages", post(anthropic_messages))
         .route("/v1/chat/completions", post(compat_chat))
         .route("/gemini/chat/completions", post(compat_chat))
+        .route("/v1/models", get(|| async { Json(json!({"object": "list", "data": [{"id": "gpt-5"}]})) }))
+        .route("/v1/models/{model}", get(|| async { Json(json!({"id": "claude-opus-5-5", "type": "model"})) }))
         .route(
             "/gemini/models",
             get(|| async { Json(json!({"object": "list", "data": [{"id": "models/gemini-flash-latest"}, {"id": "models/gemini-pro-latest"}]})) }),
@@ -604,4 +606,45 @@ capabilities = ["docs"]
     assert_eq!(u.exhausted.as_deref(), Some("budget reached: calls / 24h"));
     let second = hub.plan("Write the docs", only().as_deref()).await;
     assert_eq!(second.subtasks[0].agent, "writer-b", "exhausted agent must be skipped");
+}
+
+#[tokio::test]
+async fn persona_falls_back_and_router_skips_down_agents() {
+    set_env();
+    let (mock, _m) = start_mock().await;
+    let d = tempfile::tempdir().unwrap();
+    // Sentie is unreachable; personas run on `sentie` by default.
+    let extra = r#"
+[[agents]]
+id = "helper"
+kind = "process"
+command = "sh"
+args = ["-c", "echo HELPED"]
+capabilities = ["docs"]
+
+[[agents]]
+id = "broken"
+kind = "process"
+command = "definitely-not-installed-xyz"
+capabilities = ["docs"]
+"#;
+    let text = config(d.path(), &mock, extra).replace(
+        &format!("endpoint = \"{mock}/v1\""),
+        "endpoint = \"http://127.0.0.1:9/v1\"\nfallback_planner = \"helper\"",
+    );
+    let hub = hub_with(d.path(), &text).await;
+
+    // persona: backend sentie is down → falls back to `helper`
+    let h = hub.registry.get("ecc-code-reviewer").await.unwrap().health().await;
+    assert!(h.detail.contains("→ using 'helper'"), "{}", h.detail);
+    let r = hub.registry.invoke("ecc-code-reviewer", AgentRequest::text("review this")).await.unwrap();
+    assert_eq!(r.output, "HELPED");
+    assert_eq!(r.agent_id, "ecc-code-reviewer");
+
+    // router: `broken` is down, so docs work goes to `helper`
+    let down = hub.down_agents(&["broken".to_string(), "helper".to_string()]).await;
+    assert!(down.contains_key("broken") && !down.contains_key("helper"), "{down:?}");
+    let only = Some(vec!["broken".to_string(), "helper".to_string()]);
+    let p = hub.plan("Write the docs", only.as_deref()).await;
+    assert!(p.subtasks.iter().all(|s| s.agent == "helper"), "{:?}", p.subtasks);
 }

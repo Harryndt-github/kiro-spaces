@@ -2,7 +2,7 @@
 //! orchestrator, the ECC harness and the task log. The web console, the MCP
 //! server (for Kiro) and the Teams webhook are all thin layers over it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -122,6 +122,8 @@ pub struct Hub {
     data_dir: PathBuf,
     warnings: RwLock<Vec<String>>,
     pub usage: Arc<crate::usage::UsageTracker>,
+    /// agent id → (checked at, is down, detail); avoids re-probing on every plan.
+    health_cache: tokio::sync::Mutex<std::collections::HashMap<String, (Instant, bool, String)>>,
 }
 
 impl Hub {
@@ -145,6 +147,7 @@ impl Hub {
             ),
             data_dir,
             warnings: RwLock::new(Vec::new()),
+            health_cache: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             cfg,
         });
         hub.reload().await?;
@@ -243,6 +246,15 @@ impl Hub {
         for a in agents {
             self.registry.insert(crate::usage::Metered::wrap(a, self.usage.clone())).await;
         }
+        // Personas whose backend is down fall back to these agents, in order.
+        let mut fb: Vec<String> = vec![self.cfg.harness.default_backend.clone()];
+        for id in self.cfg.orchestrator.fallback_planner.as_deref().unwrap_or("").split(',').map(str::trim) {
+            if !id.is_empty() && !fb.iter().any(|x| x == id) {
+                fb.push(id.to_string());
+            }
+        }
+        self.registry.set_fallback_backends(fb).await;
+        self.health_cache.lock().await.clear();
         for w in &warnings {
             tracing::warn!("{w}");
         }
@@ -275,9 +287,13 @@ impl Hub {
         if v.len() > 1 {
             v.retain(|a| a.id != "sentie");
         }
-        // Skip agents that used up their budget or hit a provider limit.
+        // Skip agents that used up their budget or hit a provider limit,
+        // and agents whose health check says they are down.
         let ids: Vec<String> = v.iter().map(|a| a.id.clone()).collect();
-        let out = self.usage.exhausted(&ids);
+        let mut out = self.usage.exhausted(&ids);
+        for (id, why) in self.down_agents(&ids).await {
+            out.entry(id).or_insert(why);
+        }
         if !out.is_empty() && out.len() < v.len() {
             for (id, why) in &out {
                 tracing::info!("routing skips {id}: {why}");
@@ -285,6 +301,34 @@ impl Hub {
             v.retain(|a| !out.contains_key(&a.id));
         }
         v
+    }
+
+    /// Agents among `ids` whose health is Down (checked in parallel, cached 60 s).
+    pub async fn down_agents(&self, ids: &[String]) -> BTreeMap<String, String> {
+        const TTL: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut cache = self.health_cache.lock().await;
+        let mut set = tokio::task::JoinSet::new();
+        for id in ids {
+            if cache.get(id).is_some_and(|(t, _, _)| now.duration_since(*t) < TTL) {
+                continue;
+            }
+            if let Some(a) = self.registry.get(id).await {
+                let id = id.clone();
+                set.spawn(async move {
+                    match tokio::time::timeout(Duration::from_secs(5), a.health()).await {
+                        Ok(h) => (id, h.state == crate::agents::HealthState::Down, h.detail),
+                        Err(_) => (id, false, "health check timed out".to_string()),
+                    }
+                });
+            }
+        }
+        while let Some(Ok((id, down, detail))) = set.join_next().await {
+            cache.insert(id, (now, down, detail));
+        }
+        ids.iter()
+            .filter_map(|id| cache.get(id).filter(|(_, down, _)| *down).map(|(_, _, d)| (id.clone(), format!("down: {d}"))))
+            .collect()
     }
 
     /// Usage, budgets and rate limits of every registered agent.

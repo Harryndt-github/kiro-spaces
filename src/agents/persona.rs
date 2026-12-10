@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 
-use super::{Agent, AgentInfo, AgentRegistry, AgentRequest, AgentResponse, Health};
+use super::{Agent, AgentInfo, AgentRegistry, AgentRequest, AgentResponse, Health, HealthState};
 use crate::config::AgentConfig;
 use crate::harness::ecc::EccCatalog;
 
@@ -54,6 +54,19 @@ impl PersonaAgent {
     fn registry(&self) -> Result<Arc<AgentRegistry>> {
         self.registry.upgrade().ok_or_else(|| anyhow!("registry dropped"))
     }
+
+    /// The configured backend, then the hub's fallback agents.
+    async fn backends(&self) -> Vec<String> {
+        let mut v = vec![self.backend.clone()];
+        if let Some(reg) = self.registry.upgrade() {
+            for id in reg.fallback_backends().await {
+                if !v.contains(&id) && id != self.info.id {
+                    v.push(id);
+                }
+            }
+        }
+        v
+    }
 }
 
 #[async_trait]
@@ -64,13 +77,26 @@ impl Agent for PersonaAgent {
 
     async fn health(&self) -> Health {
         let Ok(reg) = self.registry() else { return Health::down("registry dropped") };
-        match reg.get(&self.backend).await {
-            Some(b) => {
-                let h = b.health().await;
-                Health { state: h.state, detail: format!("backend '{}': {}", self.backend, h.detail) }
+        let mut primary: Option<String> = None;
+        for (n, id) in self.backends().await.iter().enumerate() {
+            let detail = match reg.get(id).await {
+                Some(b) => {
+                    let h = b.health().await;
+                    if h.state == HealthState::Up {
+                        return Health::up(match primary {
+                            None => format!("backend '{id}': {}", h.detail),
+                            Some(p) => format!("backend '{}' unavailable ({p}) → using '{id}'", self.backend),
+                        });
+                    }
+                    h.detail
+                }
+                None => "not registered".to_string(),
+            };
+            if n == 0 {
+                primary = Some(detail);
             }
-            None => Health::down(format!("backend agent '{}' not registered", self.backend)),
         }
+        Health::down(format!("backend '{}': {} (no fallback available)", self.backend, primary.unwrap_or_default()))
     }
 
     async fn invoke(&self, mut req: AgentRequest) -> Result<AgentResponse> {
@@ -79,10 +105,22 @@ impl Agent for PersonaAgent {
             Some(extra) => format!("{}\n\n{}", self.system, extra),
             None => self.system.clone(),
         });
-        let mut r = self.registry()?.invoke(&self.backend, req).await?;
-        r.agent_id = self.info.id.clone();
-        r.usage = None; // already recorded under the backend agent
-        r.elapsed_ms = start.elapsed().as_millis();
-        Ok(r)
+        let reg = self.registry()?;
+        let mut errors = Vec::new();
+        for id in self.backends().await {
+            if reg.get(&id).await.is_none() {
+                continue;
+            }
+            match reg.invoke(&id, req.clone()).await {
+                Ok(mut r) => {
+                    r.agent_id = self.info.id.clone();
+                    r.elapsed_ms = start.elapsed().as_millis();
+                    r.usage = None; // already recorded under the backend agent
+                    return Ok(r);
+                }
+                Err(e) => errors.push(format!("{id}: {e:#}")),
+            }
+        }
+        Err(anyhow!("persona '{}': every backend failed — {}", self.info.id, errors.join("; ")))
     }
 }

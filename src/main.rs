@@ -231,6 +231,10 @@ async fn dispatch(cmd: Cmd, hub: Arc<Hub>) -> Result<()> {
             McpServer::new(Arc::new(HubMcp(hub.clone()))).serve_stdio().await?;
         }
         Cmd::Agents { health } => {
+            match &hub.cfg.source {
+                Some(p) => eprintln!("config: {}", p.display()),
+                None => eprintln!("config: none found — using built-in defaults (run `kspaces init` or copy kspaces.example.toml to kspaces.toml)"),
+            }
             for a in hub.registry.list().await {
                 let h = if health {
                     match hub.registry.get(&a.id).await {

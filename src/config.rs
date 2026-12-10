@@ -22,6 +22,9 @@ pub struct HubConfig {
     /// Directory the config file was loaded from; relative paths resolve here.
     #[serde(skip)]
     pub base_dir: PathBuf,
+    /// The file this config was read from (None: built-in defaults).
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
 }
 
 impl HubConfig {
@@ -42,6 +45,7 @@ impl HubConfig {
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         cfg.base_dir = base;
+        cfg.source = candidate.exists().then(|| candidate.canonicalize().unwrap_or(candidate.clone()));
         Ok(cfg)
     }
 
