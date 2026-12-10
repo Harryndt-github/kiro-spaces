@@ -22,7 +22,7 @@ max_subtasks = 8
 synthesize = true
 # When the Sentie model is not reachable, these LLM agents (tried in order)
 # plan and merge results instead of the keyword router.
-fallback_planner = "claude, claude-cli, codex-cli, gemini, agy-cli"
+fallback_planner = "claude, claude-cli, codex-cli, agy-cli"
 
 [harness]
 # ecc_path = "vendor/ECC"        # `kspaces ecc sync` clones https://github.com/affaan-m/ECC here
@@ -73,8 +73,8 @@ capabilities = ["teams", "docs", "research"]
 # set a `budget` per agent (calls_5h, calls_24h, tokens_5h, tokens_24h,
 # tokens_30d, usd_30d); the router skips an agent once a budget is used up.
 # The numbers below are examples: tune them to your plan.
-# Recommended start: Gemini by API key (aistudio.google.com → Get API key),
-# Claude and OpenAI through their CLIs. Check with `kspaces agents --health`.
+# Recommended start: Claude, OpenAI and Gemini through their CLIs
+# (claude-cli, codex-cli, agy-cli). Check with `kspaces agents --health`.
 
 # Claude via the Anthropic Messages API (key in ANTHROPIC_API_KEY).
 [[agents]]
@@ -104,6 +104,7 @@ description = "OpenAI GPT: coding, tests, data analysis."
 id = "gemini"
 kind = "gemini"
 name = "Google Gemini"
+enabled = false                     # Gemini runs through agy-cli (Antigravity CLI); set true to use an API key instead
 model = "gemini-flash-latest"
 capabilities = ["research", "docs", "general"]
 description = "Google Gemini: research, long documents, summaries."
