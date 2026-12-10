@@ -32,6 +32,8 @@ pre,.md{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500;font-size:12px}
 .steps{display:flex;flex-direction:column;gap:8px}.step{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2)}
 .step .hd{display:flex;gap:8px;align-items:center}.step .st{margin-left:auto;font-size:12px}
+.meter{height:8px;border-radius:4px;background:var(--panel2);overflow:hidden;margin:2px 0 8px}.meter i{display:block;height:100%;background:var(--ok)}
+.meter i.w{background:var(--warn)}.meter i.x{background:var(--bad)}.ulab{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
 .st-done{color:var(--ok)}.st-failed{color:var(--bad)}.st-running{color:var(--info)}.st-skipped,.st-pending{color:var(--muted)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media (max-width:900px){.two{grid-template-columns:1fr}}
 .muted{color:var(--muted)}.sev-CRITICAL{color:var(--bad);font-weight:700}.sev-HIGH{color:var(--warn);font-weight:700}.sev-MEDIUM{color:var(--info)}.sev-LOW{color:var(--muted)}
@@ -46,6 +48,7 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
     <button data-t="spaces" class="on">Spaces</button>
     <button data-t="agents">Agents</button>
     <button data-t="orchestrate">Orchestrate</button>
+    <button data-t="usage">Usage</button>
     <button data-t="harness">Harness</button>
     <button data-t="ecc">ECC catalog</button>
     <button data-t="integrate">Integrate</button>
@@ -65,6 +68,16 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
   <div class="panel"><h2>Ask one agent</h2>
     <div class="row"><select id="askAgent"></select><input id="askPrompt" class="wide" placeholder="Prompt…"><button class="b p" onclick="ask()">Send</button></div>
     <pre id="askOut" class="muted">—</pre></div>
+</section>
+
+<section id="usage">
+  <div class="row"><h2 style="margin:0">Usage</h2><span class="muted">Tokens and calls per agent · remaining = your budget, or the provider's limit for API agents</span>
+    <button class="b" style="margin-left:auto" onclick="loadUsage()">Refresh</button></div>
+  <div id="usageGrid" class="grid"></div>
+  <div class="panel" style="padding:0;margin-top:16px"><table id="usageTable"></table></div>
+  <p class="muted">Subscription CLIs (Claude Code, Codex, Antigravity, NotebookLM) do not publish their plan quota to other apps:
+    set a <code>budget</code> per agent in <code>kspaces.toml</code>; the router skips an agent once its budget is used.
+    USD for CLI agents is the list-price equivalent, not a charge.</p>
 </section>
 
 <section id="orchestrate">
@@ -146,7 +159,7 @@ let AGENTS=[],SPACES=[];
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#nav button').forEach(x=>x.classList.toggle('on',x===b));
   document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.t));
-  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks();
+  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks(); if(b.dataset.t==='usage') loadUsage();
 });
 
 async function loadStatus(detail){
@@ -256,6 +269,23 @@ async function kiroExport(){try{const r=await api('/api/kiro/export',{method:'PO
   $('#kxOut').textContent='// mcp.json entry\n'+JSON.stringify({mcpServers:{'kiro-spaces':r.mcp_entry}},null,2)+'\n\n// written\n'+r.written.join('\n')}catch(e){$('#kxOut').textContent=e.message}}
 async function teamsNotify(){try{await api('/api/teams/notify',{method:'POST',body:{text:$('#tnText').value}});$('#tnOut').textContent='Posted.'}catch(e){$('#tnOut').textContent=e.message}}
 async function orch(a){try{await api('/api/orchestrator/'+a,{method:'POST'})}catch(e){alert(e.message)}loadStatus(true)}
+const fmtN=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e4?(n/1e3).toFixed(1)+'k':String(Math.round(n));
+function meter(label,used,limit,unit=''){const f=limit>0?used/limit:0,c=f>=1?'x':f>=.8?'w':'';
+  return `<div class="ulab"><span>${esc(label)}</span><span>${esc(fmtN(Math.max(limit-used,0))+unit)} left of ${esc(fmtN(limit)+unit)}</span></div><div class="meter"><i class="${c}" style="width:${Math.min(100,f*100).toFixed(1)}%"></i></div>`}
+async function loadUsage(){let rep;try{rep=await api('/api/usage')}catch(e){$('#usageGrid').textContent=e.message;return}
+  const byId=Object.fromEntries(AGENTS.map(a=>[a.id,a]));
+  const active=rep.filter(u=>u.last_30d.calls||u.remaining.length||u.limits);
+  $('#usageGrid').innerHTML=active.map(u=>{const a=byId[u.agent]||{};
+    const m=u.remaining.map(r=>meter(r.label,r.used,r.limit,r.label.startsWith('USD')?' $':'')).join('');
+    const l=u.limits&&u.limits.tokens_limit?meter('API tokens (provider window)',u.limits.tokens_limit-(u.limits.tokens_remaining??0),u.limits.tokens_limit):'';
+    return `<div class="card" style="padding:14px"><div class="row"><b>${esc(a.emoji||'🤖')} ${esc(u.agent)}</b>${u.exhausted?`<span class="h-down" style="margin-left:auto">⛔ ${esc(u.exhausted)}</span>`:'<span class="h-up" style="margin-left:auto">available</span>'}</div>
+      <div class="muted" style="font-size:12px;margin:4px 0 8px">${u.last_24h.calls} call${u.last_24h.calls===1?'':'s'} · ${fmtN(u.last_24h.tokens)} tokens in 24h${u.last_call?` · last ${esc(new Date(u.last_call).toLocaleString())}`:''}</div>
+      ${m||l?m+l:'<div class="muted" style="font-size:12px">No budget set.</div>'}
+      ${u.has_quota_command?`<button class="b" onclick="quota(${A(u.agent)})">Provider quota</button>`:''}</div>`}).join('')||'<p class="muted">No calls recorded yet.</p>';
+  $('#usageTable').innerHTML=`<tr><th>Agent</th><th>Calls 5h</th><th>Calls 24h</th><th>Input 24h</th><th>Output 24h</th><th>Cached 24h</th><th>Tokens 30d</th><th>USD 30d</th><th>Failed 24h</th></tr>`+
+    rep.map(u=>`<tr><td>${esc(u.agent)}</td><td>${u.last_5h.calls}</td><td>${u.last_24h.calls}</td><td>${fmtN(u.last_24h.input_tokens)}</td><td>${fmtN(u.last_24h.output_tokens)}</td><td>${fmtN(u.last_24h.cached_tokens)}</td><td>${fmtN(u.last_30d.tokens)}</td><td>${u.last_30d.cost_usd.toFixed(2)}</td><td class="${u.last_24h.failed?'h-down':''}">${u.last_24h.failed}</td></tr>`).join('')}
+async function quota(id){openDlg(`Provider quota · ${id}`,'…');try{const r=await api(`/api/usage/${encodeURIComponent(id)}/quota`);$('#dlgBody').textContent=r.text||'(empty)'}catch(e){$('#dlgBody').textContent=e.message}}
+setInterval(()=>{if($('#usage').classList.contains('on'))loadUsage()},30000);
 async function reload(){await api('/api/reload',{method:'POST'});await boot()}
 
 async function boot(){await loadAgents();await loadSpaces();loadStatus()}

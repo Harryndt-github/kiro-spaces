@@ -91,6 +91,7 @@ impl Agent for KiroAgent {
             output: strip_ansi(out.stdout.trim()),
             elapsed_ms: start.elapsed().as_millis(),
             raw: None,
+            usage: None,
         })
     }
 }

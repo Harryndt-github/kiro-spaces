@@ -81,6 +81,7 @@ impl Agent for PersonaAgent {
         });
         let mut r = self.registry()?.invoke(&self.backend, req).await?;
         r.agent_id = self.info.id.clone();
+        r.usage = None; // already recorded under the backend agent
         r.elapsed_ms = start.elapsed().as_millis();
         Ok(r)
     }

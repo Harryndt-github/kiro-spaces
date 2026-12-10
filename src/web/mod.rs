@@ -59,6 +59,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/agents/{id}/health", get(agent_health))
         .route("/api/agents/{id}/tools", get(agent_tools))
         .route("/api/agents/{id}/invoke", post(agent_invoke))
+        .route("/api/usage", get(usage))
+        .route("/api/usage/{id}/quota", get(usage_quota))
         .route("/api/spaces", get(spaces))
         .route("/api/spaces/{id}/start", post(space_start))
         .route("/api/spaces/{id}/stop", post(space_stop))
@@ -129,6 +131,14 @@ async fn reload(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn agents(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!(st.hub.registry.list().await)))
+}
+
+async fn usage(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!(st.hub.usage_report().await)))
+}
+
+async fn usage_quota(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(json!({"agent": id, "text": st.hub.usage.provider_quota(&id).await?})))
 }
 
 async fn agent_health(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {

@@ -54,7 +54,7 @@ impl Agent for SentieAgent {
     async fn invoke(&self, req: AgentRequest) -> Result<AgentResponse> {
         let start = Instant::now();
         let out = self.rt.chat(req.system.as_deref(), &req.full_prompt()).await?;
-        Ok(AgentResponse { agent_id: self.info.id.clone(), output: out, elapsed_ms: start.elapsed().as_millis(), raw: None })
+        Ok(AgentResponse { agent_id: self.info.id.clone(), output: out, elapsed_ms: start.elapsed().as_millis(), raw: None, usage: None })
     }
     async fn shutdown(&self) {}
 }
@@ -121,6 +121,7 @@ pub struct Hub {
     http: reqwest::Client,
     data_dir: PathBuf,
     warnings: RwLock<Vec<String>>,
+    pub usage: Arc<crate::usage::UsageTracker>,
 }
 
 impl Hub {
@@ -137,6 +138,11 @@ impl Hub {
             ecc: RwLock::new(Arc::new(ecc)),
             tasks: RwLock::new(Vec::new()),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
+            usage: crate::usage::UsageTracker::new(
+                data_dir.join("usage.jsonl"),
+                cfg.agents.iter().filter_map(|a| a.budget.clone().map(|b| (a.id.clone(), b))).collect(),
+                cfg.agents.iter().filter_map(|a| a.quota_command.clone().map(|q| (a.id.clone(), q))).collect(),
+            ),
             data_dir,
             warnings: RwLock::new(Vec::new()),
             cfg,
@@ -235,7 +241,7 @@ impl Hub {
             }
         }
         for a in agents {
-            self.registry.insert(a).await;
+            self.registry.insert(crate::usage::Metered::wrap(a, self.usage.clone())).await;
         }
         for w in &warnings {
             tracing::warn!("{w}");
@@ -269,7 +275,22 @@ impl Hub {
         if v.len() > 1 {
             v.retain(|a| a.id != "sentie");
         }
+        // Skip agents that used up their budget or hit a provider limit.
+        let ids: Vec<String> = v.iter().map(|a| a.id.clone()).collect();
+        let out = self.usage.exhausted(&ids);
+        if !out.is_empty() && out.len() < v.len() {
+            for (id, why) in &out {
+                tracing::info!("routing skips {id}: {why}");
+            }
+            v.retain(|a| !out.contains_key(&a.id));
+        }
         v
+    }
+
+    /// Usage, budgets and rate limits of every registered agent.
+    pub async fn usage_report(&self) -> Vec<crate::usage::AgentUsage> {
+        let ids: Vec<String> = self.registry.list().await.into_iter().map(|a| a.id).collect();
+        self.usage.report(&ids)
     }
 
     pub async fn plan(&self, task: &str, only: Option<&[String]>) -> Plan {
@@ -294,7 +315,9 @@ impl Hub {
     async fn fallback_planners(&self) -> Vec<Arc<dyn crate::agents::Agent>> {
         let ids = self.cfg.orchestrator.fallback_planner.as_deref().unwrap_or("");
         let mut v = Vec::new();
-        for id in ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted: Vec<String> = ids.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        let out = self.usage.exhausted(&wanted);
+        for id in wanted.iter().filter(|id| !out.contains_key(*id)) {
             if let Some(a) = self.registry.get(id).await {
                 v.push(a);
             }

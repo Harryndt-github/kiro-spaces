@@ -378,7 +378,11 @@ fn last_user(body: &Value) -> String {
     body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str()).unwrap_or("").to_string()
 }
 
-async fn anthropic_messages(State(l): State<Llm>, headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Json<Value> {
+async fn anthropic_messages(
+    State(l): State<Llm>,
+    headers: axum::http::HeaderMap,
+    Json(b): Json<Value>,
+) -> ([(&'static str, &'static str); 3], Json<Value>) {
     l.calls.lock().unwrap().push(("anthropic".into(), headers, b.clone()));
     let system = b["system"].as_str().unwrap_or("");
     let text = if system.contains("JSON Schema") {
@@ -396,18 +400,29 @@ async fn anthropic_messages(State(l): State<Llm>, headers: axum::http::HeaderMap
     } else {
         format!("CLAUDE REVIEW of [{}]", last_user(&b).contains("GPT CODE"))
     };
-    Json(json!({
-        "id": "msg_test", "type": "message", "role": "assistant", "model": b["model"],
-        "content": [{"type": "text", "text": text}],
-        "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}
-    }))
+    (
+        [
+            ("anthropic-ratelimit-tokens-remaining", "79000"),
+            ("anthropic-ratelimit-tokens-limit", "80000"),
+            ("anthropic-ratelimit-tokens-reset", "2026-12-10T10:00:00Z"),
+        ],
+        Json(json!({
+            "id": "msg_test", "type": "message", "role": "assistant", "model": b["model"],
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3}
+        })),
+    )
 }
 
 async fn compat_chat(State(l): State<Llm>, headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Json<Value> {
     let who = if b["model"].as_str().unwrap_or("").starts_with("gemini") { "gemini" } else { "openai" };
     l.calls.lock().unwrap().push((who.into(), headers, b.clone()));
     let text = if who == "gemini" { "GEMINI RESEARCH" } else { "GPT CODE: fn slugify() {}" };
-    Json(json!({"choices": [{"message": {"role": "assistant", "content": text}}], "model": b["model"]}))
+    Json(json!({
+        "choices": [{"message": {"role": "assistant", "content": text}}],
+        "model": b["model"],
+        "usage": {"prompt_tokens": 20, "completion_tokens": 8, "prompt_tokens_details": {"cached_tokens": 4}}
+    }))
 }
 
 #[tokio::test]
@@ -490,6 +505,16 @@ capabilities = ["research"]
     assert!(oai.2.get("temperature").is_none(), "temperature only when configured");
     let gem = calls.iter().find(|(w, _, _)| w == "gemini").unwrap();
     assert_eq!(gem.1["authorization"], "Bearer gemini-test");
+
+    // usage ledger: Claude planned + reviewed + merged (3 calls), GPT and Gemini once each
+    let rep = hub.usage_report().await;
+    let u = |id: &str| rep.iter().find(|u| u.agent == id).unwrap().clone();
+    assert_eq!(u("claude").last_24h.calls, 3);
+    assert_eq!(u("claude").last_24h.output_tokens, 15);
+    assert_eq!(u("claude").last_24h.cached_tokens, 9);
+    assert_eq!(u("claude").limits.as_ref().unwrap().tokens_remaining, Some(79000));
+    assert_eq!(u("openai").last_24h.input_tokens, 16);
+    assert_eq!(u("gemini").last_24h.output_tokens, 8);
     hub.shutdown().await;
 }
 
@@ -546,4 +571,37 @@ health_expect = '"loggedIn":\s*true'
     assert_eq!(r.steps["a"].output, "FAKE-CLI: Say hi");
     assert_eq!(r.status, TaskStatus::Done);
     hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn router_skips_agent_over_budget() {
+    set_env();
+    let (mock, _m) = start_mock().await;
+    let d = tempfile::tempdir().unwrap();
+    let extra = r#"
+[[agents]]
+id = "writer-a"
+kind = "process"
+command = "sh"
+args = ["-c", "echo A"]
+capabilities = ["docs"]
+budget = { calls_24h = 1 }
+
+[[agents]]
+id = "writer-b"
+kind = "process"
+command = "sh"
+args = ["-c", "echo B"]
+capabilities = ["docs"]
+"#;
+    let text = config(d.path(), &mock, extra).replace(&format!("endpoint = \"{mock}/v1\""), "endpoint = \"http://127.0.0.1:9/v1\"");
+    let hub = hub_with(d.path(), &text).await;
+    let only = || Some(vec!["writer-a".to_string(), "writer-b".to_string()]);
+    let first = hub.plan("Write the docs", only().as_deref()).await;
+    assert_eq!(first.subtasks[0].agent, "writer-a");
+    hub.registry.invoke("writer-a", AgentRequest::text("x")).await.unwrap();
+    let u = hub.usage.agent("writer-a");
+    assert_eq!(u.exhausted.as_deref(), Some("budget reached: calls / 24h"));
+    let second = hub.plan("Write the docs", only().as_deref()).await;
+    assert_eq!(second.subtasks[0].agent, "writer-b", "exhausted agent must be skipped");
 }

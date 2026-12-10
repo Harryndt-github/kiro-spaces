@@ -298,6 +298,22 @@ pub struct AgentConfig {
     /// process: regex the health command's output must match (e.g. `"loggedIn":\s*true`).
     #[serde(default)]
     pub health_expect: Option<String>,
+    /// process: how to read the CLI's stdout — `text` (default), `claude-json`
+    /// (Claude Code `--output-format json`), `codex-jsonl` (`codex exec --json`)
+    /// or `json` (any JSON with a `response`/`result` field). The JSON formats
+    /// also report token usage.
+    #[serde(default)]
+    pub output_format: Option<String>,
+    /// Usage limits you set for this agent (calls / tokens / USD per window).
+    #[serde(default)]
+    pub budget: Option<crate::usage::Budget>,
+    /// Command (argv) that prints the provider's own remaining quota, e.g. `["nlm", "usage"]`.
+    #[serde(default)]
+    pub quota_command: Option<Vec<String>>,
+    /// mcp-*: fixed arguments sent with every tool call, merged with the prompt
+    /// argument, e.g. `{ notebook_id = "…" }`.
+    #[serde(default)]
+    pub tool_args: Option<serde_json::Value>,
 
     // mcp
     #[serde(default)]
@@ -362,6 +378,10 @@ impl AgentConfig {
             effort: None,
             health_command: None,
             health_expect: None,
+            output_format: None,
+            budget: None,
+            quota_command: None,
+            tool_args: None,
             url: None,
             tool: None,
             prompt_arg: None,

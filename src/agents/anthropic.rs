@@ -66,6 +66,20 @@ impl AnthropicAgent {
         })
     }
 
+    /// Token usage from a Messages API response.
+    pub fn usage_of(v: &Value, limits: Option<crate::usage::RateLimits>) -> crate::usage::Usage {
+        let u = &v["usage"];
+        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        crate::usage::Usage {
+            input_tokens: n("input_tokens") + n("cache_creation_input_tokens"),
+            output_tokens: n("output_tokens"),
+            cached_tokens: n("cache_read_input_tokens"),
+            cost_usd: None,
+            model: v.get("model").and_then(Value::as_str).map(str::to_string),
+            limits,
+        }
+    }
+
     /// Request body for one turn.
     pub fn body(&self, req: &AgentRequest) -> Value {
         let mut body = json!({
@@ -166,6 +180,7 @@ impl Agent for AnthropicAgent {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 continue;
             }
+            let limits = crate::usage::RateLimits::from_headers(resp.headers());
             let v: Value = resp.json().await.unwrap_or(Value::Null);
             if !(200..300).contains(&status) {
                 let kind = v.pointer("/error/type").and_then(Value::as_str).unwrap_or("error");
@@ -178,6 +193,7 @@ impl Agent for AnthropicAgent {
                 output,
                 elapsed_ms: start.elapsed().as_millis(),
                 raw: Some(json!({"model": v.get("model"), "usage": v.get("usage"), "stop_reason": v.get("stop_reason")})),
+                usage: Some(Self::usage_of(&v, limits)),
             });
         }
     }

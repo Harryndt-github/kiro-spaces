@@ -115,6 +115,9 @@ pub struct AgentResponse {
     pub elapsed_ms: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<Value>,
+    /// Tokens/cost of this call, when the backend reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::usage::Usage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

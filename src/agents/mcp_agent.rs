@@ -83,7 +83,12 @@ impl McpAgent {
                         .and_then(|t| t.input_schema.get("required")?.as_array()?.first()?.as_str().map(str::to_string))
                         .unwrap_or_else(|| "prompt".into())
                 });
-                json!({ arg: req.full_prompt() })
+                let mut a = match &self.cfg.tool_args {
+                    Some(Value::Object(o)) => Value::Object(o.clone()),
+                    _ => json!({}),
+                };
+                a[arg] = json!(req.full_prompt());
+                a
             }
         };
         Ok((name, args))
@@ -130,7 +135,7 @@ impl Agent for McpAgent {
         if r.get("isError").and_then(Value::as_bool).unwrap_or(false) {
             anyhow::bail!("tool '{name}' failed: {text}");
         }
-        Ok(AgentResponse { agent_id: self.info.id.clone(), output: text, elapsed_ms: start.elapsed().as_millis(), raw: Some(r) })
+        Ok(AgentResponse { agent_id: self.info.id.clone(), output: text, elapsed_ms: start.elapsed().as_millis(), raw: Some(r), usage: None })
     }
 
     async fn shutdown(&self) {

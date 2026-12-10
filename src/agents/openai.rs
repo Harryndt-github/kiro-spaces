@@ -60,6 +60,31 @@ pub async fn chat_completion(
     api_key: Option<&str>,
     body: Value,
 ) -> Result<(String, Value)> {
+    chat_completion_metered(client, base_url, api_key, body).await.map(|(t, v, _)| (t, v))
+}
+
+/// Token usage from a chat-completions response.
+pub fn usage_of(v: &Value, limits: Option<crate::usage::RateLimits>) -> crate::usage::Usage {
+    let u = &v["usage"];
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let cached = u.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0);
+    crate::usage::Usage {
+        input_tokens: n("prompt_tokens").saturating_sub(cached),
+        output_tokens: n("completion_tokens"),
+        cached_tokens: cached,
+        cost_usd: None,
+        model: v.get("model").and_then(Value::as_str).map(str::to_string),
+        limits,
+    }
+}
+
+/// Like [`chat_completion`], plus usage and rate limits.
+pub async fn chat_completion_metered(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: Option<&str>,
+    body: Value,
+) -> Result<(String, Value, crate::usage::Usage)> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let mut rb = client.post(&url).json(&body);
     if let Some(k) = api_key {
@@ -67,6 +92,7 @@ pub async fn chat_completion(
     }
     let resp = rb.send().await.with_context(|| format!("POST {url}"))?;
     let status = resp.status();
+    let limits = crate::usage::RateLimits::from_headers(resp.headers());
     let v: Value = resp.json().await.with_context(|| format!("decoding response from {url}"))?;
     if !status.is_success() {
         return Err(anyhow!("{url} returned {status}: {}", redact_key_echo(&v.to_string())));
@@ -76,7 +102,8 @@ pub async fn chat_completion(
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("no choices[0].message.content in response: {v}"))?
         .to_string();
-    Ok((content, v))
+    let usage = usage_of(&v, limits);
+    Ok((content, v, usage))
 }
 
 pub fn messages(system: Option<&str>, user: &str) -> Vec<Value> {
@@ -142,13 +169,14 @@ impl Agent for OpenAiAgent {
             body["max_completion_tokens"] = json!(m);
         }
         let key = self.api_key();
-        let (output, raw) =
-            chat_completion(&self.client, self.cfg.base_url.as_deref().unwrap(), key.as_deref(), body).await?;
+        let (output, raw, usage) =
+            chat_completion_metered(&self.client, self.cfg.base_url.as_deref().unwrap(), key.as_deref(), body).await?;
         Ok(AgentResponse {
             agent_id: self.info.id.clone(),
             output,
             elapsed_ms: start.elapsed().as_millis(),
             raw: Some(raw),
+            usage: Some(usage),
         })
     }
 }

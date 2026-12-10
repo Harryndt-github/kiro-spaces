@@ -159,6 +159,7 @@ impl Agent for CopilotTeamsAgent {
             output,
             elapsed_ms: start.elapsed().as_millis(),
             raw: Some(v),
+            usage: None,
         })
     }
 }

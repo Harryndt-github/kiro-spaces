@@ -21,4 +21,5 @@ pub mod integrations;
 pub mod mcp;
 pub mod orchestrator;
 pub mod spaces;
+pub mod usage;
 pub mod web;

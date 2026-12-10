@@ -183,12 +183,21 @@ impl Agent for ProcessAgent {
         if !out.success() {
             anyhow::bail!("{program} exited with {:?}: {}", out.code, out.stderr.trim());
         }
-        Ok(AgentResponse {
-            agent_id: self.info.id.clone(),
-            output: strip_ansi(out.stdout.trim()),
-            elapsed_ms: start.elapsed().as_millis(),
-            raw: None,
-        })
+        let stdout = strip_ansi(out.stdout.trim());
+        let parsed = match self.cfg.output_format.as_deref().unwrap_or("text") {
+            "text" => None,
+            "claude-json" => Some(crate::usage::parse_claude_json(&stdout)),
+            "codex-jsonl" => Some(crate::usage::parse_codex_jsonl(&stdout)),
+            "json" => Some(crate::usage::parse_generic_json(&stdout)),
+            other => anyhow::bail!("unknown output_format '{other}' (text | claude-json | codex-jsonl | json)"),
+        };
+        let (output, usage) = match parsed {
+            None => (stdout, None),
+            Some(Some((text, usage))) => (text, Some(usage)),
+            // Unexpected shape: keep the raw output rather than failing the step.
+            Some(None) => (stdout, None),
+        };
+        Ok(AgentResponse { agent_id: self.info.id.clone(), output, elapsed_ms: start.elapsed().as_millis(), raw: None, usage })
     }
 }
 

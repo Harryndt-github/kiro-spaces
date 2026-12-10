@@ -136,6 +136,43 @@ kspaces run --agents claude-cli,codex-cli,gemini \
   "Viết hàm slugify bằng Rust, tìm hiểu quy tắc slug Unicode, rồi review code"
 ```
 
+### NotebookLM
+
+NotebookLM không có API cho tài khoản cá nhân (bản Enterprise cần giấy phép
+Gemini Enterprise). Agent `notebooklm` dùng MCP server không chính thức
+[notebooklm-mcp-cli](https://github.com/jacob-bd/notebooklm-mcp-cli): nó gọi API
+nội bộ của Google bằng cookie trình duyệt, có thể hỏng khi Google thay đổi và
+có thể không phù hợp điều khoản của Google — chỉ nên dùng cá nhân.
+
+```bash
+uv tool install notebooklm-mcp-cli
+```
+```bash
+nlm login
+```
+
+Đặt `tool_args = { notebook_id = "…" }`, kiểm tra tên tham số bằng
+`kspaces tools notebooklm`, rồi bật `enabled = true`.
+
+### Theo dõi token và hạn mức
+
+Mọi lời gọi agent được ghi vào `.kspaces/usage.jsonl`: số lượt, token vào/ra/cache,
+model, chi phí (nếu biết). Xem bằng tab **Usage** hoặc:
+
+```bash
+kspaces usage --quota
+```
+
+- Agent API (Claude, OpenAI): token từ phản hồi và hạn mức thật từ header
+  rate-limit của nhà cung cấp.
+- `claude-cli`, `codex-cli`: token từ đầu ra JSON của CLI; USD của `claude-cli`
+  là giá API tương đương, không phải tiền bị trừ.
+- Gói thuê bao không công bố hạn mức còn lại cho ứng dụng khác, nên bạn đặt
+  `budget` cho từng agent (`calls_5h`, `calls_24h`, `tokens_5h`, `tokens_24h`,
+  `tokens_30d`, `usd_30d`). Khi hết budget, bộ điều phối tự bỏ qua agent đó.
+- `quota_command` chạy lệnh báo hạn mức của chính nhà cung cấp, ví dụ
+  `nlm usage` cho NotebookLM.
+
 ### Điều phối
 
 ```bash

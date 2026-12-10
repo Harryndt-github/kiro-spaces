@@ -43,6 +43,16 @@ enum Cmd {
     Ask { agent: String, prompt: Vec<String> },
     /// List the model ids an API agent (claude, openai, gemini) can use
     Models { agent: String },
+    /// List an MCP agent's tools with their argument schemas
+    Tools { agent: String },
+    /// Tokens, calls and remaining budget per agent
+    Usage {
+        /// Also run each agent's quota_command (e.g. `nlm usage`)
+        #[arg(long)]
+        quota: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show how Sentie would split and route a task
     Plan { task: Vec<String> },
     /// Plan, run across agents and print the merged answer
@@ -239,6 +249,57 @@ async fn dispatch(cmd: Cmd, hub: Arc<Hub>) -> Result<()> {
         Cmd::Ask { agent, prompt } => {
             let r = hub.registry.invoke(&agent, AgentRequest::text(prompt.join(" "))).await?;
             println!("{}", r.output);
+        }
+        Cmd::Usage { quota, json } => {
+            let rep = hub.usage_report().await;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                return Ok(());
+            }
+            let k = |n: u64| match n {
+                n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
+                n if n >= 10_000 => format!("{:.1}k", n as f64 / 1e3),
+                n => n.to_string(),
+            };
+            println!("{:<24} {:>12} {:>12} {:>12} {:>9}  remaining / status", "agent", "calls 5h", "tokens 24h", "tokens 30d", "USD 30d");
+            for u in &rep {
+                let mut notes: Vec<String> =
+                    u.remaining.iter().map(|r| format!("{}: {} of {}", r.label, k(r.remaining as u64), k(r.limit as u64))).collect();
+                if let Some(l) = &u.limits {
+                    if let (Some(rem), Some(lim)) = (l.tokens_remaining, l.tokens_limit) {
+                        notes.push(format!("API tokens/min: {} of {}", k(rem), k(lim)));
+                    }
+                }
+                if let Some(x) = &u.exhausted {
+                    notes.push(format!("⛔ {x}"));
+                }
+                println!(
+                    "{:<24} {:>12} {:>12} {:>12} {:>9.2}  {}",
+                    u.agent,
+                    u.last_5h.calls,
+                    k(u.last_24h.tokens),
+                    k(u.last_30d.tokens),
+                    u.last_30d.cost_usd,
+                    notes.join(" · ")
+                );
+            }
+            if quota {
+                for u in rep.iter().filter(|u| u.has_quota_command) {
+                    println!("\n── {} (provider quota) ──", u.agent);
+                    match hub.usage.provider_quota(&u.agent).await {
+                        Ok(t) => println!("{t}"),
+                        Err(e) => println!("error: {e:#}"),
+                    }
+                }
+            }
+        }
+        Cmd::Tools { agent } => {
+            let a = hub.registry.get(&agent).await.ok_or_else(|| anyhow::anyhow!("no agent '{agent}'"))?;
+            for t in a.tools().await? {
+                let props = t.input_schema["properties"].as_object().map(|p| p.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let req = t.input_schema["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                println!("{}\n    args: {props}\n    required: {req}\n    {}", t.name, t.description.chars().take(160).collect::<String>());
+            }
         }
         Cmd::Models { agent } => {
             let a = hub.registry.get(&agent).await.ok_or_else(|| anyhow::anyhow!("no agent '{agent}'"))?;

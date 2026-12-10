@@ -22,7 +22,7 @@ max_subtasks = 8
 synthesize = true
 # When the Sentie model is not reachable, these LLM agents (tried in order)
 # plan and merge results instead of the keyword router.
-fallback_planner = "claude, claude-cli, codex-cli, gemini"
+fallback_planner = "claude, claude-cli, codex-cli, gemini, agy-cli"
 
 [harness]
 # ecc_path = "vendor/ECC"        # `kspaces ecc sync` clones https://github.com/affaan-m/ECC here
@@ -64,8 +64,15 @@ capabilities = ["teams", "docs", "research"]
 # ── Frontier LLM agents ────────────────────────────────────────────────
 # Two ways in for each provider:
 #   API agents  (claude, openai, gemini)  — need an API key, best for production.
-#   CLI agents  (claude-cli, codex-cli) — reuse the subscription you sign in to
-#   with your Google/Gmail account; run on your own machine only.
+#   CLI agents  (claude-cli, codex-cli, agy-cli, notebooklm) — reuse the
+#   subscription you sign in to with your Google/Gmail account; run on your
+#   own machine only.
+#
+# Usage: every call is counted in .kspaces/usage.jsonl (`kspaces usage`, Usage
+# tab). Subscriptions do not publish their remaining quota to other apps, so
+# set a `budget` per agent (calls_5h, calls_24h, tokens_5h, tokens_24h,
+# tokens_30d, usd_30d); the router skips an agent once a budget is used up.
+# The numbers below are examples: tune them to your plan.
 # Recommended start: Gemini by API key (aistudio.google.com → Get API key),
 # Claude and OpenAI through their CLIs. Check with `kspaces agents --health`.
 
@@ -103,13 +110,16 @@ description = "Google Gemini: research, long documents, summaries."
 
 # Claude Code, signed in with your Claude.ai (Pro/Max) account: `claude auth login`.
 # Tools are disabled (--tools ""), so it only answers; prompt arrives on stdin.
+# JSON output reports tokens; its USD figure is the API list-price equivalent.
 [[agents]]
 id = "claude-cli"
 kind = "process"
 name = "Claude (Claude Code CLI)"
 emoji = "✳️"
 command = "claude"
-args = ["-p", "--output-format", "text", "--tools", "", "--no-session-persistence", "--append-system-prompt", "{system}"]
+args = ["-p", "--output-format", "json", "--tools", "", "--no-session-persistence", "--append-system-prompt", "{system}"]
+output_format = "claude-json"
+budget = { calls_5h = 40, tokens_24h = 2000000 }
 health_command = ["claude", "auth", "status"]
 health_expect = '"loggedIn":\s*true'
 capabilities = ["code", "review", "security", "spec", "debug", "general"]
@@ -124,8 +134,10 @@ kind = "process"
 name = "OpenAI (Codex CLI)"
 emoji = "🧠"
 command = "codex"
-args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never", "-"]
+args = ["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never", "-"]
+output_format = "codex-jsonl"
 health_command = ["codex", "login", "status"]
+budget = { calls_5h = 40, tokens_24h = 2000000 }
 capabilities = ["code", "test", "data", "general"]
 description = "OpenAI models through the Codex CLI and your ChatGPT subscription."
 timeout_secs = 600
@@ -145,6 +157,42 @@ health_command = ["sh", "-c", "test -s \"$HOME/.gemini/oauth_creds.json\" || tes
 capabilities = ["research", "docs"]
 description = "Gemini through the Gemini CLI and your Google account."
 timeout_secs = 600
+
+# Antigravity CLI (`agy`), signed in with your Google account: run `agy` once.
+# Google's FAQ says wrapping agy in third-party apps is not supported on
+# consumer plans — check the current terms before relying on this.
+[[agents]]
+id = "agy-cli"
+kind = "process"
+name = "Gemini (Antigravity CLI)"
+emoji = "🪐"
+command = "agy"
+args = ["-p", "{prompt}", "--output-format", "text"]
+capabilities = ["research", "docs", "general"]
+description = "Gemini through the Antigravity CLI and your Google account."
+timeout_secs = 600
+budget = { calls_5h = 30 }
+
+# NotebookLM through the unofficial notebooklm-mcp-cli (MCP server
+# `notebooklm-mcp`): `uv tool install notebooklm-mcp-cli`, then `nlm login`.
+# It uses undocumented Google APIs and browser cookies; personal use only.
+# Set your notebook id, check the argument names with `kspaces tools notebooklm`,
+# then set enabled = true. `nlm usage` reports NotebookLM's own remaining quota.
+[[agents]]
+id = "notebooklm"
+kind = "mcp-stdio"
+name = "NotebookLM"
+emoji = "📓"
+enabled = false
+command = "notebooklm-mcp"
+tool = "notebook_query"
+prompt_arg = "query"
+tool_args = { notebook_id = "<your-notebook-id>" }
+quota_command = ["nlm", "usage"]
+capabilities = ["research", "docs"]
+description = "Answers grounded in the sources of a NotebookLM notebook."
+timeout_secs = 240
+budget = { calls_24h = 50 }
 
 # Any OpenAI-compatible endpoint (Ollama, vLLM, LM Studio, OpenAI, Azure OpenAI):
 # [[agents]]
