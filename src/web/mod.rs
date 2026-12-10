@@ -118,6 +118,8 @@ async fn status(State(st): State<AppState>) -> ApiResult<Value> {
         "agents": h.registry.list().await.len(),
         "spaces": h.spaces.list().await.len(),
         "orchestrator": h.sentie.status().await,
+        // Agents that plan when Sentie is offline, in order (registered and within budget).
+        "fallback_planners": h.fallback_planners().await.iter().map(|a| a.info().id).collect::<Vec<_>>(),
         "ecc": {"source": ecc.root.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "bundled".into()), "counts": ecc.counts()},
         "teams": {"incoming_webhook": h.teams_webhook().is_some(), "outgoing_secret": h.teams_outgoing_secret().is_some()},
         "mcp_url": format!("http://{}/mcp", h.cfg.server.bind),

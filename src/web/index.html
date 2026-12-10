@@ -166,7 +166,10 @@ async function loadStatus(detail){
   try{const s=await api('/api/status');
     const o=s.orchestrator;
     $('#pill').innerHTML=`${s.agents} agents · ${s.spaces} spaces · Sentie <b class="${o.reachable?'h-up':'h-down'}">${o.reachable?'online':'offline'}</b>`;
-    $('#orchInfo').textContent=o.reachable?`Planner: Sentie at ${o.endpoint}`:`Sentie offline → heuristic planner (model ${o.model_present?'present':'missing'}: ${o.model_path})`;
+    const fb=s.fallback_planners||[];
+    $('#orchInfo').textContent=o.reachable?`Planner: Sentie at ${o.endpoint}`
+      :fb.length?`Planner: ${fb[0]}${fb.length>1?` (then ${fb.slice(1).join(', ')})`:''} — Sentie offline, optional local model ${o.model_present?'present':'not installed'}`
+      :`Sentie offline → keyword planner (model ${o.model_present?'present':'missing'}: ${o.model_path})`;
     if(detail){
       $('#orchKv').innerHTML=Object.entries(o).map(([k,v])=>`<div>${esc(k)}</div><div>${esc(v)}</div>`).join('');
       $('#teamsKv').innerHTML=`<div>Incoming webhook</div><div class="${s.teams.incoming_webhook?'h-up':'h-down'}">${s.teams.incoming_webhook?'configured':'not set'}</div><div>Outgoing secret</div><div class="${s.teams.outgoing_secret?'h-up':'h-down'}">${s.teams.outgoing_secret?'configured':'not set'}</div><div>Copilot agent</div><div>${AGENTS.some(a=>a.kind==='copilot-teams')?'registered':'—'}</div>`;

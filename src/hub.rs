@@ -312,7 +312,7 @@ impl Hub {
     }
 
     /// LLM agents (in order) used for planning/synthesis when Sentie is unreachable.
-    async fn fallback_planners(&self) -> Vec<Arc<dyn crate::agents::Agent>> {
+    pub async fn fallback_planners(&self) -> Vec<Arc<dyn crate::agents::Agent>> {
         let ids = self.cfg.orchestrator.fallback_planner.as_deref().unwrap_or("");
         let mut v = Vec::new();
         let wanted: Vec<String> = ids.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
