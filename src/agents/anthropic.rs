@@ -49,7 +49,7 @@ impl AnthropicAgent {
     }
 
     fn auth(&self) -> Option<Auth> {
-        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let env = |k: &str| crate::secrets::var(k);
         let key_env = self.cfg.api_key_env.clone().unwrap_or_else(|| "ANTHROPIC_API_KEY".into());
         env(&key_env).map(Auth::ApiKey).or_else(|| env("ANTHROPIC_AUTH_TOKEN").map(Auth::Bearer))
     }

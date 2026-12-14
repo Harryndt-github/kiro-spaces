@@ -38,6 +38,15 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;bord
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media (max-width:900px){.two{grid-template-columns:1fr}}
 .muted{color:var(--muted)}.sev-CRITICAL{color:var(--bad);font-weight:700}.sev-HIGH{color:var(--warn);font-weight:700}.sev-MEDIUM{color:var(--info)}.sev-LOW{color:var(--muted)}
 dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;width:min(900px,92vw);padding:18px}dialog::backdrop{background:#0009}
+.orch{display:grid;grid-template-columns:340px 1fr;gap:16px}@media (max-width:1000px){.orch{grid-template-columns:1fr}}
+.st-waiting{color:var(--warn);font-weight:600}.st-reviewing{color:var(--accent)}.st-cancelled{color:var(--bad)}
+.step.edit{border-color:var(--accent)}.step label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--muted);margin-top:6px}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}.fgrid label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--muted)}
+input.fb{flex:1;min-width:160px;padding:5px 8px}details summary{cursor:pointer;margin-top:6px}
+.thread{display:flex;flex-direction:column;gap:8px;max-height:480px;overflow:auto}.msg{border-left:3px solid var(--line);padding:4px 10px;background:var(--panel2);border-radius:0 8px 8px 0}
+.msg .mh{font-size:12px}.msg .mb{white-space:pre-wrap;font-size:13px;max-height:220px;overflow:auto}
+.k-review{border-color:var(--accent)}.k-user{border-color:var(--info)}.k-plan{border-color:var(--warn)}.k-answer{border-color:var(--ok)}.k-system .mb{color:var(--muted)}
+.login{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}.sw{font-size:12px;color:var(--muted);display:flex;gap:4px;align-items:center}
 .kv{display:grid;grid-template-columns:180px 1fr;gap:6px 12px}.kv div:nth-child(odd){color:var(--muted)}
 </style>
 </head>
@@ -46,8 +55,9 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
   <h1>🛰️ Kiro <span>Spaces</span></h1>
   <nav id="nav">
     <button data-t="spaces" class="on">Spaces</button>
-    <button data-t="agents">Agents</button>
     <button data-t="orchestrate">Orchestrate</button>
+    <button data-t="connections">Connections</button>
+    <button data-t="agents">Agents</button>
     <button data-t="usage">Usage</button>
     <button data-t="harness">Harness</button>
     <button data-t="ecc">ECC catalog</button>
@@ -81,20 +91,31 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 </section>
 
 <section id="orchestrate">
-  <div class="two">
+  <div class="orch">
     <div>
-      <div class="panel"><h2>Task</h2>
+      <div class="panel"><h2>New task</h2>
         <textarea id="task" placeholder="e.g. Write a spec for SSO login, then implement it in the API, review it for security issues and announce it to the team in Teams"></textarea>
-        <div class="row" style="margin-top:8px"><button class="b" onclick="plan()">Plan only</button><button class="b p" onclick="runTask()">Plan &amp; run</button>
-          <label class="muted"><input type="checkbox" id="notify"> post result to Teams</label></div>
-        <div id="orchInfo" class="muted"></div></div>
-      <div class="panel"><h2>Plan</h2><div id="planBox" class="steps muted">No plan yet.</div></div>
+        <div class="row" style="margin-top:8px">
+          <select id="runMode" title="How much control you keep">
+            <option value="approve_plan">Review the plan first</option>
+            <option value="step">Approve every step</option>
+            <option value="auto">Run automatically</option>
+          </select>
+          <button class="b p" onclick="runTask()">Plan</button></div>
+        <div class="row"><label class="muted"><input type="checkbox" id="notify"> post result to Teams</label></div>
+        <div id="orchInfo" class="muted" style="font-size:12px;overflow-wrap:anywhere"></div></div>
+      <div class="panel" style="padding:0"><table id="taskTable"></table></div>
     </div>
-    <div>
-      <div class="panel"><h2>Result</h2><pre id="answer" class="muted">—</pre></div>
-      <div class="panel"><h2>Recent tasks</h2><table id="taskTable"></table></div>
-    </div>
+    <div id="taskView"><div class="panel muted">Describe a task and press <b>Plan</b>. You can edit the plan, choose who reviews whom, then run it, pause it, add notes for the agents, and re-run any step with feedback.</div></div>
   </div>
+</section>
+
+<section id="connections">
+  <div class="row"><h2 style="margin:0">Connections</h2><span class="muted">Sign in to each provider once; the login stays on this machine until it expires.</span>
+    <button class="b" style="margin-left:auto" onclick="loadConns()">Refresh</button></div>
+  <div id="connGrid" class="grid"></div>
+  <p class="muted" style="font-size:12px;margin-top:14px">Subscription sign-ins (Claude, ChatGPT/Codex, Google AI via Antigravity, NotebookLM) are kept by each CLI in your keychain or home folder, so you do not log in again on every start.
+    API keys you save here go to <code>data/secrets.toml</code> (readable only by you) and are never sent back to the browser.</p>
 </section>
 
 <section id="harness">
@@ -159,7 +180,7 @@ let AGENTS=[],SPACES=[];
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#nav button').forEach(x=>x.classList.toggle('on',x===b));
   document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.t));
-  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks(); if(b.dataset.t==='usage') loadUsage();
+  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks(); if(b.dataset.t==='usage') loadUsage(); if(b.dataset.t==='connections') loadConns();
 });
 
 async function loadStatus(detail){
@@ -225,24 +246,144 @@ function pick(id){document.querySelector('[data-t=agents]').click();$('#askAgent
 async function ask(){const id=$('#askAgent').value;$('#askOut').textContent='…';
   try{const r=await api(`/api/agents/${encodeURIComponent(id)}/invoke`,{method:'POST',body:{prompt:$('#askPrompt').value}});$('#askOut').textContent=`[${r.agent_id} · ${r.elapsed_ms} ms]\n\n${r.output}`}catch(e){$('#askOut').textContent='Error: '+e.message}}
 
-function renderPlan(p,steps={}){
-  if(!p||!p.subtasks.length){$('#planBox').innerHTML='<span class="muted">No subtasks.</span>';return}
-  $('#planBox').classList.remove('muted');
-  $('#planBox').innerHTML=`<div class="muted">Planner: <b>${esc(p.planner)}</b> — ${esc(p.rationale)}${p.fallback_reason?`<br>fallback: ${esc(p.fallback_reason)}`:''}</div>`+p.subtasks.map(s=>{
-    const r=steps[s.id]||{status:'pending'};const a=AGENTS.find(x=>x.id===s.agent);
-    return `<div class="step"><div class="hd"><b>${esc(s.id)}</b> ${a?esc(a.emoji):''} <span class="tag">${esc(s.agent)}</span> ${esc(s.title)}<span class="st st-${r.status}">${r.status}${r.elapsed_ms?` · ${r.elapsed_ms} ms`:''}</span></div>
-     <div class="muted">${esc(s.instruction)}${s.depends_on.length?` · after ${s.depends_on.join(', ')}`:''}</div>${r.error?`<div class="sev-HIGH">${esc(r.error)}</div>`:''}</div>`}).join('');
-}
-async function plan(){try{renderPlan(await api('/api/plan',{method:'POST',body:{task:$('#task').value}}))}catch(e){alert(e.message)}}
+// ---------- Orchestrate: interactive tasks ----------
+let CUR=null,CURT=null,POLL=null,EDIT={},DRAFT={},OPEN={};
+const FINISHED=['done','failed','cancelled'];
+const STLABEL={pending:'waiting for inputs',waiting:'needs your OK',running:'running',reviewing:'in review',done:'done',failed:'failed',skipped:'skipped'};
 async function runTask(){
-  const t=$('#task').value;if(!t.trim())return;$('#answer').textContent='Planning…';
-  try{const r=await api('/api/tasks',{method:'POST',body:{task:t,notify_teams:$('#notify').checked}});poll(r.id)}catch(e){$('#answer').textContent=e.message}}
-async function poll(id){
-  const r=await api('/api/tasks/'+id);renderPlan(r.plan,r.steps);
-  if(r.status==='planning'||r.status==='running'){$('#answer').textContent=`${r.status}…`;setTimeout(()=>poll(id),800)}
-  else{$('#answer').textContent=r.answer||'(no answer)';loadTasks()}}
+  const t=$('#task').value;if(!t.trim())return;
+  try{const r=await api('/api/tasks',{method:'POST',body:{task:t,mode:$('#runMode').value,notify_teams:$('#notify').checked}});openTask(r.id)}catch(e){alert(e.message)}}
+function openTask(id){if(CUR!==id){EDIT={};DRAFT={};OPEN={}}CUR=id;refreshTask()}
+async function refreshTask(){
+  clearTimeout(POLL);if(!CUR)return;
+  try{CURT=await api('/api/tasks/'+CUR)}catch(e){$('#taskView').innerHTML=`<div class="panel">${esc(e.message)}</div>`;return}
+  const ae=document.activeElement;
+  const typing=ae&&$('#taskView').contains(ae)&&['INPUT','TEXTAREA'].includes(ae.tagName)&&ae.value;
+  if(!typing)renderTask();
+  if(!FINISHED.includes(CURT.status)||typing)POLL=setTimeout(refreshTask,1200);else loadTasks();
+}
+async function ctl(body){try{CURT=await api(`/api/tasks/${CUR}/control`,{method:'POST',body});renderTask();clearTimeout(POLL);POLL=setTimeout(refreshTask,600)}catch(e){alert(e.message)}}
+const agentOpts=(sel,blank)=>(blank?`<option value="">${blank}</option>`:'')+AGENTS.filter(a=>a.id!=='sentie').map(a=>`<option value="${esc(a.id)}"${a.id===sel?' selected':''}>${esc(a.emoji)} ${esc(a.id)}</option>`).join('');
+function draft(sid,k,v){(DRAFT[sid]??={})[k]=v}
+function dv(sid,k,def){return DRAFT[sid]&&k in DRAFT[sid]?DRAFT[sid][k]:def}
+function stepCard(s,r){
+  const st=r?.status||'pending',busy=st==='running'||st==='reviewing',a=AGENTS.find(x=>x.id===s.agent);
+  const head=`<div class="hd"><b>${esc(s.id)}</b> ${a?esc(a.emoji):''} <span class="tag">${esc(s.agent)}</span>${s.review_by?` <span class="tag" title="reviewer">⇄ ${esc(s.review_by)}</span>`:''} <span>${esc(s.title)}</span>
+    <span class="st st-${st}">${STLABEL[st]||st}${r?.rounds>1?` · ${r.rounds} rounds`:''}${r?.review?` · review: ${esc(r.review.replace('_',' '))}`:''}${r?.elapsed_ms?` · ${(r.elapsed_ms/1000).toFixed(1)} s`:''}</span></div>`;
+  if(EDIT[s.id]&&!busy){
+    const sid=s.id;
+    return `<div class="step edit">${head}
+      <div class="fgrid"><label>Agent<select onchange="draft(${A(sid)},'agent',this.value)">${agentOpts(dv(sid,'agent',s.agent))}</select></label>
+      <label>Reviewed by<select onchange="draft(${A(sid)},'review_by',this.value)">${agentOpts(dv(sid,'review_by',s.review_by||''),'— nobody —')}</select></label>
+      <label>Review rounds<input type="number" min="1" max="5" value="${esc(dv(sid,'max_rounds',s.max_rounds||2))}" oninput="draft(${A(sid)},'max_rounds',+this.value)"></label>
+      <label>Runs after<input value="${esc(dv(sid,'depends_on',s.depends_on.join(', ')))}" placeholder="step ids" oninput="draft(${A(sid)},'depends_on',this.value)"></label></div>
+      <label class="muted">Title<input style="width:100%" value="${esc(dv(sid,'title',s.title))}" oninput="draft(${A(sid)},'title',this.value)"></label>
+      <label class="muted">Instruction<textarea oninput="draft(${A(sid)},'instruction',this.value)">${esc(dv(sid,'instruction',s.instruction))}</textarea></label>
+      <div class="row"><button class="b p" onclick="saveStep(${A(sid)})">Save</button><button class="b" onclick="EDIT[${A(sid)}]=0;delete DRAFT[${A(sid)}];renderTask()">Cancel</button>
+        ${CURT.plan.subtasks.length>1?`<button class="b" style="margin-left:auto" onclick="removeStep(${A(sid)})">Remove step</button>`:''}</div></div>`;
+  }
+  const out=r?.output?`<details ${OPEN[s.id]?'open':''} ontoggle="OPEN[${A(s.id)}]=this.open"><summary class="muted">Output</summary><pre>${esc(r.output)}</pre></details>`:'';
+  const fin=['done','failed','skipped'].includes(st),cancelled=CURT.status==='cancelled';
+  const acts=cancelled?'':[
+    st==='waiting'?`<button class="b p" onclick="ctl({action:'approve_step',step:${A(s.id)}})">Run this step</button>`:'',
+    !busy?`<button class="b" onclick="EDIT[${A(s.id)}]=1;renderTask()">Edit</button>`:'',
+    fin||st==='waiting'?`<input class="fb" placeholder="What should change?" value="${esc(dv(s.id,'fb',''))}" oninput="draft(${A(s.id)},'fb',this.value)"><button class="b" onclick="retryStep(${A(s.id)})">${fin?'Run again':'Run with this note'}</button>`:'',
+    !busy&&st!=='skipped'&&!fin?`<button class="b" onclick="ctl({action:'skip_step',step:${A(s.id)}})">Skip</button>`:'',
+  ].join('');
+  return `<div class="step">${head}<div class="muted">${esc(s.instruction)}${s.depends_on.length?` · after ${esc(s.depends_on.join(', '))}`:''}</div>
+    ${r?.error&&st!=='done'?`<div class="sev-HIGH">${esc(r.error)}</div>`:''}${out}${acts?`<div class="row" style="margin:8px 0 0">${acts}</div>`:''}</div>`;
+}
+function renderTask(){
+  const t=CURT;if(!t)return;const p=t.plan;
+  const keepNote=$('#noteText')?.value||'',keepTo=$('#noteTo')?.value||'';
+  const keep=Object.fromEntries(['nsAgent','nsRev','nsDeps','nsText'].map(k=>[k,$('#'+k)?.value]));const addOpen=$('#addStep')?.open;
+  const status={planning:'Planning…',awaiting_approval:'Waiting for you to approve the plan',running:'Running',paused:'Paused',done:'Done',failed:'Finished with errors',cancelled:'Cancelled'}[t.status]||t.status;
+  const ctrls=[
+    t.status==='awaiting_approval'?`<button class="b p" onclick="ctl({action:'approve_plan'})">▶ Approve &amp; run</button>`:'',
+    t.status==='running'?`<button class="b" onclick="ctl({action:'pause'})">⏸ Pause</button>`:'',
+    t.status==='paused'?`<button class="b p" onclick="ctl({action:'resume'})">▶ Resume</button>`:'',
+    !FINISHED.includes(t.status)?`<button class="b" onclick="if(confirm('Cancel this task?'))ctl({action:'cancel'})">✕ Cancel</button>`:'',
+    `<select title="Run mode" onchange="ctl({action:'set_mode',mode:this.value})">${[['auto','Automatic'],['approve_plan','Plan approval'],['step','Approve every step']].map(([v,l])=>`<option value="${v}"${t.mode===v?' selected':''}>${l}</option>`).join('')}</select>`,
+  ].join('');
+  const steps=p?p.subtasks.map(s=>stepCard(s,t.steps[s.id])).join(''):'<div class="muted">The planner is working…</div>';
+  const thread=(t.thread||[]).map(m=>`<div class="msg k-${esc(m.kind)}"><div class="mh"><b>${esc(m.from)}</b>${m.to?` → ${esc(m.to)}`:''}${m.step?` <span class="tag">${esc(m.step)}</span>`:''} <span class="muted">${esc(m.kind)} · ${new Date(m.ts).toLocaleTimeString()}</span></div><div class="mb">${esc(m.text)}</div></div>`).join('')||'<div class="muted">No messages yet.</div>';
+  $('#taskView').innerHTML=`
+    <div class="panel"><div class="row" style="margin:0"><h2 style="margin:0">${esc(status)}</h2><div class="row" style="margin:0 0 0 auto">${ctrls}</div></div>
+      <div class="muted" style="margin-top:6px">${esc(t.task)}</div>
+      ${p?`<div class="muted" style="font-size:12px;margin-top:6px">Planner: <b>${esc(p.planner)}</b>${p.rationale?` — ${esc(p.rationale)}`:''}</div>`:''}</div>
+    <div class="panel"><div class="row"><h2 style="margin:0">Steps</h2><span class="muted" style="font-size:12px">⇄ = another agent reviews the work and the author revises until it is approved</span></div>
+      <div class="steps">${steps}</div>
+      ${p&&t.status!=='cancelled'?`<details id="addStep" style="margin-top:10px"><summary class="muted">＋ Add a step</summary>
+        <div class="fgrid" style="margin-top:8px"><label>Agent<select id="nsAgent">${agentOpts('')}</select></label><label>Reviewed by<select id="nsRev">${agentOpts('','— nobody —')}</select></label>
+        <label>Runs after<input id="nsDeps" placeholder="step ids, e.g. s1"></label></div>
+        <textarea id="nsText" placeholder="What should this step do?"></textarea><div class="row" style="margin-top:6px"><button class="b p" onclick="addStep()">Add step</button></div></details>`:''}</div>
+    <div class="two">
+      <div class="panel"><h2>Conversation</h2><div class="thread" id="thread">${thread}</div>
+        <div class="row" style="margin:10px 0 0"><select id="noteTo"><option value="">to all agents</option>${p?p.subtasks.map(s=>`<option value="${esc(s.id)}"${keepTo===s.id?' selected':''}>to step ${esc(s.id)} (${esc(s.agent)})</option>`).join(''):''}</select>
+          <input id="noteText" class="wide" placeholder="Add a note for the agents (used by steps that run next)" value="${esc(keepNote)}" onkeydown="if(event.key==='Enter')sendNote()"><button class="b" onclick="sendNote()">Send</button></div></div>
+      <div class="panel"><h2>Result${t.synthesized_by?` <span class="muted" style="font-weight:400">· merged by ${esc(t.synthesized_by)}</span>`:''}</h2><pre>${esc(t.answer||(FINISHED.includes(t.status)?'(no answer)':'—'))}</pre></div>
+    </div>`;
+  for(const [k,v] of Object.entries(keep))if(v!=null&&$('#'+k))$('#'+k).value=v;
+  if(addOpen&&$('#addStep'))$('#addStep').open=true;
+  const th=$('#thread');if(th)th.scrollTop=th.scrollHeight;
+}
+async function saveStep(sid){const d=DRAFT[sid]||{};const patch={};
+  for(const k of ['agent','review_by','title','instruction','max_rounds'])if(k in d)patch[k]=d[k];
+  if('depends_on' in d)patch.depends_on=d.depends_on.split(',').map(x=>x.trim()).filter(Boolean);
+  EDIT[sid]=0;delete DRAFT[sid];await ctl({action:'edit_step',step:sid,patch})}
+async function removeStep(sid){if(!confirm(`Remove step ${sid}?`))return;
+  const subs=CURT.plan.subtasks.filter(s=>s.id!==sid).map(s=>({...s,depends_on:s.depends_on.filter(d=>d!==sid)}));
+  EDIT[sid]=0;await ctl({action:'set_plan',subtasks:subs})}
+async function retryStep(sid){const fb=dv(sid,'fb','');draft(sid,'fb','');
+  const st=CURT.steps[sid]?.status;
+  if(st==='waiting'){if(fb.trim())await ctl({action:'message',text:fb,step:sid});await ctl({action:'approve_step',step:sid})}
+  else await ctl({action:'retry_step',step:sid,feedback:fb||null})}
+async function addStep(){const text=$('#nsText').value.trim();if(!text)return;
+  const body={action:'add_step',step:{id:'',title:'',instruction:text,agent:$('#nsAgent').value,review_by:$('#nsRev').value||null,depends_on:$('#nsDeps').value.split(',').map(x=>x.trim()).filter(Boolean)}};
+  $('#nsText').value='';$('#nsDeps').value='';await ctl(body)}
+async function sendNote(){const text=$('#noteText').value.trim();if(!text)return;const step=$('#noteTo').value||null;$('#noteText').value='';await ctl({action:'message',text,step})}
 async function loadTasks(){const ts=await api('/api/tasks');
-  $('#taskTable').innerHTML='<tr><th>When</th><th>Task</th><th>Source</th><th>Status</th></tr>'+ts.slice(0,15).map(t=>`<tr style="cursor:pointer" onclick="poll(${A(t.id)})"><td class="muted">${new Date(t.created_at).toLocaleTimeString()}</td><td>${esc(t.task).slice(0,90)}</td><td>${esc(t.source)}</td><td class="st-${t.status==='done'?'done':t.status==='failed'?'failed':'running'}">${t.status}</td></tr>`).join('')}
+  $('#taskTable').innerHTML='<tr><th>Recent tasks</th><th></th></tr>'+ts.slice(0,20).map(t=>`<tr style="cursor:pointer${t.id===CUR?';background:var(--panel2)':''}" onclick="openTask(${A(t.id)})"><td>${esc(t.task).slice(0,70)}<div class="muted" style="font-size:12px">${new Date(t.created_at).toLocaleTimeString()} · ${esc(t.source)}</div></td><td class="st-${t.status==='done'?'done':t.status==='failed'||t.status==='cancelled'?'failed':'running'}" style="white-space:nowrap">${esc(t.status.replace('_',' '))}</td></tr>`).join('')}
+
+// ---------- Connections ----------
+let CONNS=[],LOGIN_POLL={};
+const AUTHL={subscription:'Subscription sign-in',api_key:'API key',microsoft:'Microsoft account',none:'Local'};
+async function loadConns(){try{CONNS=await api('/api/connections')}catch(e){$('#connGrid').textContent=e.message;return}renderConns()}
+function renderConns(){
+  const order={subscription:0,api_key:1,microsoft:2,none:3};
+  $('#connGrid').innerHTML=CONNS.slice().sort((a,b)=>(order[a.auth]-order[b.auth])||a.id.localeCompare(b.id)).map(c=>{
+    const h=c.health,state=!c.enabled?'off':h?h.state:'unknown';
+    const ls=c.login_session;
+    const keyRow=c.auth==='api_key'?`<div class="row" style="margin:6px 0 0"><input type="password" id="key-${esc(c.id)}" class="wide" placeholder="${c.key_source?'key saved · paste to replace':'paste '+esc(c.key_name||'API key')}" autocomplete="off">
+        <button class="b" onclick="saveKey(${A(c.id)})">Save</button>${c.key_source==='saved'?`<button class="b" onclick="delKey(${A(c.id)})">Remove</button>`:''}</div>
+        <div class="muted" style="font-size:12px">${c.key_source==='saved'?'Key saved in Kiro Spaces':c.key_source==='env'?`Using ${esc(c.key_name)} from the environment`:'No key yet'} · API calls are billed by the provider, not your chat subscription.</div>`:'';
+    const loginRow=c.login?`<div class="row" style="margin:6px 0 0"><button class="b ${state==='down'?'p':''}" onclick="signIn(${A(c.id)},false)">${state==='up'?'Sign in again':'Sign in'}</button>
+        ${!c.login.terminal?`<button class="b" onclick="signIn(${A(c.id)},true)" title="Open a terminal window on this computer">Open in Terminal</button>`:''}
+        <code class="muted" style="font-size:11px">${esc(c.login.command.join(' '))}</code></div>`:'';
+    const sess=ls?`<div class="login"><div class="row" style="margin:0"><b style="font-size:12px">${ls.running?'Signing in…':ls.exit_code===0?'✓ Sign-in finished':'Sign-in ended'+(ls.exit_code!=null?` (exit ${ls.exit_code})`:'')}</b>
+        ${ls.running?`<button class="b" style="margin-left:auto" onclick="cancelLogin(${A(c.id)})">Stop</button>`:''}</div>
+        ${ls.urls.map(u=>`<a class="b p" href="${esc(u)}" target="_blank" rel="noopener" style="display:inline-block;margin:6px 6px 0 0">Open sign-in page ↗</a>`).join('')}
+        <pre style="max-height:160px;margin-top:6px">${esc(ls.output.slice(-3000)||'…')}</pre>
+        ${ls.running?`<div class="row" style="margin:6px 0 0"><input id="code-${esc(c.id)}" class="wide" placeholder="Paste the code the page shows, if asked"><button class="b" onclick="sendCode(${A(c.id)})">Send</button></div>`:''}</div>`:'';
+    return `<div class="card" style="padding:14px"><div class="row" style="margin:0"><b>${esc(c.name)}</b><span class="tag">${esc(AUTHL[c.auth]||c.auth)}</span>
+        <label class="sw" style="margin-left:auto" title="Use this agent"><input type="checkbox" ${c.enabled?'checked':''} onchange="setEnabled(${A(c.id)},this.checked)"> on</label></div>
+      <div class="muted" style="font-size:12px">${esc(c.id)} · ${esc(c.kind)}</div>
+      <div class="h-${state==='off'?'unknown':state}" style="font-size:13px;margin-top:6px">${state==='off'?'Turned off':state==='up'?'● Connected':state==='down'?'● Not connected':'● Unknown'}${h&&h.detail&&c.enabled?` <span class="muted">— ${esc(h.detail).slice(0,160)}</span>`:''}</div>
+      ${loginRow}${keyRow}${sess}</div>`}).join('');
+}
+async function signIn(id,terminal){try{const r=await api(`/api/connections/${encodeURIComponent(id)}/login`,{method:'POST',body:{terminal}});
+  if(r.terminal){alert(r.message+'\n\nFinish signing in there, then press Refresh.');return}
+  pollLogin(id)}catch(e){alert(e.message)}}
+async function pollLogin(id){clearTimeout(LOGIN_POLL[id]);
+  const s=await api(`/api/connections/${encodeURIComponent(id)}/login`).catch(()=>null);
+  const c=CONNS.find(x=>x.id===id);if(c){c.login_session=s;renderConns()}
+  if(s&&s.running)LOGIN_POLL[id]=setTimeout(()=>pollLogin(id),1000);else loadConns()}
+async function sendCode(id){const v=$('#code-'+id).value.trim();if(!v)return;try{await api(`/api/connections/${encodeURIComponent(id)}/login/input`,{method:'POST',body:{text:v}});pollLogin(id)}catch(e){alert(e.message)}}
+async function cancelLogin(id){try{await api(`/api/connections/${encodeURIComponent(id)}/login/cancel`,{method:'POST'})}catch(e){alert(e.message)}setTimeout(()=>pollLogin(id),300)}
+async function saveKey(id){const el=$('#key-'+id);const v=el.value.trim();if(!v)return;
+  try{await api(`/api/connections/${encodeURIComponent(id)}/key`,{method:'PUT',body:{value:v}});el.value='';loadConns()}catch(e){alert(e.message)}}
+async function delKey(id){if(!confirm('Remove the saved key?'))return;try{await api(`/api/connections/${encodeURIComponent(id)}/key`,{method:'DELETE'});loadConns()}catch(e){alert(e.message)}}
+async function setEnabled(id,on){try{await api(`/api/connections/${encodeURIComponent(id)}/enabled`,{method:'POST',body:{enabled:on}});await loadAgents();loadConns();loadStatus()}catch(e){alert(e.message);loadConns()}}
 
 function mdFindings(rep){
   const f=rep.findings.map(x=>`<tr><td class="sev-${x.severity}">${x.severity}</td><td><code>${esc(x.file)}${x.line?':'+x.line:''}</code></td><td>${esc(x.rule)}<div class="muted">${esc(x.message)}</div>${x.snippet?`<code class="muted">${esc(x.snippet)}</code>`:''}</td></tr>`).join('');

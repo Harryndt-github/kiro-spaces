@@ -314,6 +314,10 @@ pub struct AgentConfig {
     /// Command (argv) that prints the provider's own remaining quota, e.g. `["nlm", "usage"]`.
     #[serde(default)]
     pub quota_command: Option<Vec<String>>,
+    /// Command (argv) that signs in to the provider, run from the Connections
+    /// page, e.g. `["claude", "auth", "login"]`. Unset → known CLIs are detected.
+    #[serde(default)]
+    pub login_command: Option<Vec<String>>,
     /// mcp-*: fixed arguments sent with every tool call, merged with the prompt
     /// argument, e.g. `{ notebook_id = "…" }`.
     #[serde(default)]
@@ -385,6 +389,7 @@ impl AgentConfig {
             output_format: None,
             budget: None,
             quota_command: None,
+            login_command: None,
             tool_args: None,
             url: None,
             tool: None,

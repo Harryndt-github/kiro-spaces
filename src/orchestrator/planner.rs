@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::sentie::SentieRuntime;
 use crate::agents::AgentInfo;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Subtask {
     pub id: String,
     pub title: String,
@@ -21,6 +21,17 @@ pub struct Subtask {
     pub agent: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// Another agent that reviews this step's output; the author revises
+    /// until the reviewer approves (or `max_rounds` is reached).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "empty_as_none")]
+    pub review_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<u32>,
+}
+
+fn empty_as_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v: Option<String> = Option::deserialize(d)?;
+    Ok(v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +158,7 @@ pub fn heuristic_plan(task: &str, agents: &[AgentInfo], max_subtasks: usize) -> 
             instruction: step.clone(),
             agent,
             depends_on: if sequential && i > 0 { vec![format!("s{i}")] } else { vec![] },
+            ..Default::default()
         });
     }
     Plan {
@@ -163,6 +175,8 @@ pub fn heuristic_plan(task: &str, agents: &[AgentInfo], max_subtasks: usize) -> 
 }
 
 pub fn plan_schema(agent_ids: &[String], max_subtasks: usize) -> Value {
+    let mut reviewers: Vec<String> = vec![String::new()];
+    reviewers.extend(agent_ids.iter().cloned());
     json!({
         "type": "object",
         "properties": {
@@ -178,7 +192,8 @@ pub fn plan_schema(agent_ids: &[String], max_subtasks: usize) -> Value {
                         "title": {"type": "string"},
                         "instruction": {"type": "string"},
                         "agent": {"type": "string", "enum": agent_ids},
-                        "depends_on": {"type": "array", "items": {"type": "string"}}
+                        "depends_on": {"type": "array", "items": {"type": "string"}},
+                        "review_by": {"type": "string", "enum": reviewers}
                     },
                     "required": ["id", "title", "instruction", "agent", "depends_on"],
                     "additionalProperties": false
@@ -201,6 +216,9 @@ pub fn system_prompt(agents: &[AgentInfo], max_subtasks: usize) -> String {
          - Write each instruction so the agent can act without seeing the original task.\n\
          - Route Microsoft 365 / Teams / meetings / email work to the Copilot agent, \
            IDE coding and specs to Kiro, reviews to reviewer agents, MCP tool work to MCP agents.\n\
+         - Agents collaborate: for code, specs and important documents set review_by to a \
+           DIFFERENT agent (prefer reviewer/security agents); the author then revises until the \
+           reviewer approves. Leave review_by empty (\"\") for simple lookups.\n\
          Respond with JSON only.\n\nAGENTS:\n",
     )
     .replace("MAX", &max_subtasks.to_string());
@@ -241,6 +259,10 @@ pub fn validate(mut plan: Plan, agents: &[AgentInfo], max_subtasks: usize) -> Re
         if !known.contains(s.agent.as_str()) {
             s.agent = route(&s.instruction, agents).map(|a| a.id.clone()).unwrap_or_default();
         }
+        if s.review_by.as_deref().is_some_and(|r| r == s.agent || !known.contains(r)) {
+            s.review_by = None;
+        }
+        s.max_rounds = s.max_rounds.map(|n| n.clamp(1, 5));
     }
     let ids: BTreeSet<String> = plan.subtasks.iter().map(|s| s.id.clone()).collect();
     for s in plan.subtasks.iter_mut() {
@@ -410,9 +432,9 @@ mod tests {
             planner: "sentie".into(),
             rationale: String::new(),
             subtasks: vec![
-                Subtask { id: "a".into(), title: "".into(), instruction: "write code".into(), agent: "ghost".into(), depends_on: vec!["b".into()] },
-                Subtask { id: "b".into(), title: "x".into(), instruction: "review it".into(), agent: "ecc-code-reviewer".into(), depends_on: vec!["a".into(), "zzz".into()] },
-                Subtask { id: "a".into(), title: "x".into(), instruction: "dup id".into(), agent: "kiro".into(), depends_on: vec![] },
+                Subtask { id: "a".into(), title: "".into(), instruction: "write code".into(), agent: "ghost".into(), depends_on: vec!["b".into()], review_by: Some("kiro".into()), ..Default::default() },
+                Subtask { id: "b".into(), title: "x".into(), instruction: "review it".into(), agent: "ecc-code-reviewer".into(), depends_on: vec!["a".into(), "zzz".into()], review_by: Some("kiro".into()), ..Default::default() },
+                Subtask { id: "a".into(), title: "x".into(), instruction: "dup id".into(), agent: "kiro".into(), depends_on: vec![], ..Default::default() },
             ],
             fallback_reason: None,
         };
@@ -421,6 +443,8 @@ mod tests {
         assert_eq!(v.subtasks[2].id, "s3", "duplicate id renamed");
         assert!(v.subtasks[1].depends_on.iter().all(|d| d != "zzz"));
         assert!(topo_levels(&v.subtasks).is_some(), "cycle a<->b broken");
+        assert_eq!(v.subtasks[0].review_by, None, "self-review dropped");
+        assert_eq!(v.subtasks[1].review_by.as_deref(), Some("kiro"));
     }
 
     #[test]

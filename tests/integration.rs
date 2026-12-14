@@ -648,3 +648,120 @@ capabilities = ["docs"]
     let p = hub.plan("Write the docs", only.as_deref()).await;
     assert!(p.subtasks.iter().all(|s| s.agent == "helper"), "{:?}", p.subtasks);
 }
+
+async fn poll_task(http: &reqwest::Client, base: &str, id: &str, f: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..200 {
+        let t: Value = http.get(format!("{base}/api/tasks/{id}")).send().await.unwrap().json().await.unwrap();
+        if f(&t) {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("task {id} never reached the expected state");
+}
+
+#[tokio::test]
+async fn interactive_task_plan_approval_review_loop_and_connections() {
+    set_env();
+    let (mock, _m) = start_mock().await;
+    let d = tempfile::tempdir().unwrap();
+    let extra = r#"
+[[agents]]
+id = "writer"
+kind = "process"
+command = "tr"
+args = ["a-z", "A-Z"]
+capabilities = ["docs"]
+
+[[agents]]
+id = "critic"
+kind = "process"
+command = "sh"
+args = ["-c", "if grep -q 'REVIEW FROM'; then echo APPROVED; else echo 'CHANGES REQUESTED'; echo '1. cite sources'; fi"]
+capabilities = ["review"]
+
+[[agents]]
+id = "api-claude"
+kind = "anthropic"
+api_key_env = "KS_TEST_ONLY_ANTHROPIC_KEY"
+enabled = false
+"#;
+    let text = config(d.path(), &mock, extra).replace(&format!("endpoint = \"{mock}/v1\""), "endpoint = \"http://127.0.0.1:9/v1\"");
+    let hub = hub_with(d.path(), &text).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let app = kiro_spaces::web::router(hub.clone());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let ctl = |id: &str, body: Value| {
+        let (http, url) = (http.clone(), format!("{base}/api/tasks/{id}/control"));
+        async move { http.post(url).json(&body).send().await.unwrap() }
+    };
+
+    // 1. plan waits for approval
+    let t: Value = http
+        .post(format!("{base}/api/tasks"))
+        .json(&json!({"task": "Write the docs", "agents": ["writer", "critic"], "mode": "approve_plan"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = t["id"].as_str().unwrap().to_string();
+    let t = poll_task(&http, &base, &id, |t| t["status"] == "awaiting_approval").await;
+    assert_eq!(t["plan"]["subtasks"][0]["agent"], "writer");
+    assert_eq!(t["steps"]["s1"]["status"], "pending");
+    assert_eq!(t["thread"][0]["kind"], "plan");
+
+    // 2. the user adds a reviewer and a note, then approves
+    let r = ctl(&id, json!({"action": "edit_step", "step": "s1", "patch": {"review_by": "critic"}})).await;
+    assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+    let r = ctl(&id, json!({"action": "edit_step", "step": "s1", "patch": {"agent": "nobody"}})).await;
+    assert_eq!(r.status(), 400, "unknown agents are rejected");
+    ctl(&id, json!({"action": "message", "text": "mention the API"})).await;
+    let r = ctl(&id, json!({"action": "approve_plan"})).await;
+    assert!(r.status().is_success());
+
+    // 3. writer ↔ critic loop until approved
+    let t = poll_task(&http, &base, &id, |t| t["status"] == "done").await;
+    let s1 = &t["steps"]["s1"];
+    assert_eq!(s1["rounds"], 2, "{s1}");
+    assert_eq!(s1["review"], "approved");
+    assert!(s1["output"].as_str().unwrap().contains("MENTION THE API"), "user note reached the writer");
+    let reviews: Vec<&Value> = t["thread"].as_array().unwrap().iter().filter(|m| m["kind"] == "review").collect();
+    assert_eq!(reviews.len(), 2);
+    assert_eq!(reviews[0]["from"], "critic");
+    assert_eq!(reviews[0]["to"], "writer");
+    assert!(t["thread"].as_array().unwrap().iter().any(|m| m["kind"] == "answer"));
+
+    // 4. a follow-up step re-opens the finished task and runs it
+    let r = ctl(&id, json!({"action": "add_step", "step": {"id": "", "title": "", "instruction": "shorten it", "agent": "writer", "depends_on": ["s1"]}})).await;
+    assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+    let t = poll_task(&http, &base, &id, |t| t["status"] == "done" && t["steps"]["s2"]["status"] == "done").await;
+    assert!(t["steps"]["s2"]["output"].as_str().unwrap().contains("SHORTEN IT"));
+    assert_eq!(t["steps"]["s1"]["attempts"], 1, "s1 was not re-run");
+
+    // 5. connections: save a key (never echoed back) and enable the agent
+    let conns: Value = http.get(format!("{base}/api/connections")).send().await.unwrap().json().await.unwrap();
+    let row = |c: &Value, id: &str| c.as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap();
+    let api = row(&conns, "api-claude");
+    assert_eq!(api["auth"], "api_key");
+    assert_eq!(api["enabled"], false);
+    assert_eq!(api["key_source"], Value::Null);
+    let r = http.put(format!("{base}/api/connections/api-claude/key")).json(&json!({"value": "sk-test-secret"})).send().await.unwrap();
+    assert!(r.status().is_success());
+    let r = http.post(format!("{base}/api/connections/api-claude/enabled")).json(&json!({"enabled": true})).send().await.unwrap();
+    assert!(r.status().is_success());
+    let raw = http.get(format!("{base}/api/connections")).send().await.unwrap().text().await.unwrap();
+    assert!(!raw.contains("sk-test-secret"), "keys are never returned");
+    let conns: Value = serde_json::from_str(&raw).unwrap();
+    let api = row(&conns, "api-claude");
+    assert_eq!(api["key_source"], "saved");
+    assert_eq!(api["enabled"], true);
+    assert_eq!(api["registered"], true);
+    assert!(hub.registry.get("api-claude").await.is_some());
+    let w = row(&conns, "writer");
+    assert_eq!(w["auth"], "none");
+    assert_eq!(w["health"]["state"], "up");
+}

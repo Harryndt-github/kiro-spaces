@@ -124,6 +124,10 @@ pub struct Hub {
     pub usage: Arc<crate::usage::UsageTracker>,
     /// agent id → (checked at, is down, detail); avoids re-probing on every plan.
     health_cache: tokio::sync::Mutex<std::collections::HashMap<String, (Instant, bool, String)>>,
+    /// Sign-in commands started from the Connections page.
+    pub logins: crate::connections::LoginManager,
+    /// agent id → enabled, set from the Connections page (overrides the config).
+    overrides: RwLock<BTreeMap<String, bool>>,
 }
 
 impl Hub {
@@ -133,6 +137,13 @@ impl Hub {
         let model = cfg.resolve(&cfg.orchestrator.model_path);
         let ecc_root = cfg.harness.ecc_path.as_ref().map(|p| cfg.resolve(p));
         let ecc = EccCatalog::load(ecc_root.as_deref()).context("loading ECC harness")?;
+        if let Err(e) = crate::secrets::init_once(&data_dir) {
+            tracing::warn!("secret store: {e:#}");
+        }
+        let overrides: BTreeMap<String, bool> = std::fs::read_to_string(data_dir.join("agent_overrides.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let hub = Arc::new(Self {
             sentie: Arc::new(SentieRuntime::new(cfg.orchestrator.clone(), model)),
             spaces: Arc::new(SpaceManager::new(spaces_dir)),
@@ -148,6 +159,8 @@ impl Hub {
             data_dir,
             warnings: RwLock::new(Vec::new()),
             health_cache: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            logins: Default::default(),
+            overrides: RwLock::new(overrides),
             cfg,
         });
         hub.reload().await?;
@@ -206,7 +219,8 @@ impl Hub {
                 Err(e) => warnings.push(format!("{e:#}")),
             }
         }
-        for (c, source) in decls.iter().filter(|(c, _)| c.enabled) {
+        let overrides = self.overrides.read().await.clone();
+        for (c, source) in decls.iter().filter(|(c, _)| overrides.get(&c.id).copied().unwrap_or(c.enabled)) {
             match build_agent(c, source, weak.clone(), ecc.clone()) {
                 Ok(a) => agents.push(a),
                 Err(e) => warnings.push(format!("agent '{}': {e:#}", c.id)),
@@ -371,7 +385,26 @@ impl Hub {
 
     /// Plan + execute + synthesize. Returns immediately unless `wait`.
     pub async fn submit(self: &Arc<Self>, task: &str, source: &str, only: Option<Vec<String>>, wait: bool, notify_teams: bool) -> SharedTask {
+        self.submit_with(task, source, only, wait, notify_teams, orchestrator::RunMode::Auto).await
+    }
+
+    /// Like `submit`, with a run mode: `ApprovePlan` / `Step` wait for the user
+    /// (so `wait` only returns once the user has approved and the task finished).
+    pub async fn submit_with(
+        self: &Arc<Self>,
+        task: &str,
+        source: &str,
+        only: Option<Vec<String>>,
+        wait: bool,
+        notify_teams: bool,
+        mode: orchestrator::RunMode,
+    ) -> SharedTask {
         let rec: SharedTask = Arc::new(RwLock::new(TaskRecord::new(task, source)));
+        {
+            let mut r = rec.write().await;
+            r.mode = mode;
+            r.notify_teams = notify_teams;
+        }
         {
             let mut t = self.tasks.write().await;
             t.push(rec.clone());
@@ -383,32 +416,45 @@ impl Hub {
         let task = task.to_string();
         let job = async move {
             let plan = hub.plan(&task, only.as_deref()).await;
-            if plan.subtasks.is_empty() {
+            {
                 let mut r = rec2.write().await;
-                r.status = orchestrator::TaskStatus::Failed;
-                r.answer = Some("No agents available to run this task.".into());
-                r.plan = Some(plan);
-                r.finished_at = Some(chrono::Utc::now());
-            } else {
-                let wd = Some(hub.cfg.base_dir.clone());
-                orchestrator::execute(plan, hub.registry.clone(), rec2.clone(), hub.cfg.orchestrator.max_parallel, wd).await;
-                let sentie = if hub.cfg.orchestrator.synthesize { hub.sentie_opt() } else { None };
-                let fb = if hub.cfg.orchestrator.synthesize { hub.fallback_planners().await } else { Vec::new() };
-                orchestrator::synthesize(&rec2, sentie, fb).await;
-            }
-            hub.persist(&rec2).await;
-            if notify_teams {
-                let r = rec2.read().await.clone();
-                let facts = [
-                    ("Status", format!("{:?}", r.status)),
-                    ("Planner", r.plan.as_ref().map(|p| p.planner.clone()).unwrap_or_default()),
-                    ("Agents", r.steps.values().map(|s| s.agent.clone()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")),
-                ];
-                let title = format!("Kiro Spaces · {}", r.task.chars().take(80).collect::<String>());
-                if let Err(e) = hub.teams_notify_card(&title, r.answer.as_deref().unwrap_or(""), &facts).await {
-                    tracing::warn!("Teams notify failed: {e:#}");
+                if r.status == orchestrator::TaskStatus::Cancelled {
+                    r.finished_at = Some(chrono::Utc::now());
+                    return;
                 }
+                if plan.subtasks.is_empty() {
+                    r.status = orchestrator::TaskStatus::Failed;
+                    r.answer = Some("No agents available to run this task.".into());
+                    r.plan = Some(plan);
+                    r.finished_at = Some(chrono::Utc::now());
+                    drop(r);
+                    hub.persist(&rec2).await;
+                    return;
+                }
+                let summary = plan
+                    .subtasks
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{} → {}{}: {}",
+                            s.id,
+                            s.agent,
+                            s.review_by.as_deref().map(|x| format!(" (review: {x})")).unwrap_or_default(),
+                            s.title
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let by = plan.planner.clone();
+                r.say(&by, None, None, "plan", &format!("{}\n{summary}", plan.rationale));
+                r.set_plan(plan);
+                r.status = if r.mode == orchestrator::RunMode::Auto {
+                    orchestrator::TaskStatus::Running
+                } else {
+                    orchestrator::TaskStatus::AwaitingApproval
+                };
             }
+            hub.run_task(rec2).await;
         };
         if wait {
             job.await;
@@ -416,6 +462,172 @@ impl Hub {
             tokio::spawn(job);
         }
         rec
+    }
+
+    /// Drive a task until it needs nothing more, then synthesize, persist and
+    /// notify. Safe to call again after the user re-opens work: only one runner
+    /// per task is active.
+    async fn run_task(self: &Arc<Self>, rec: SharedTask) {
+        use std::sync::atomic::Ordering;
+        let control = rec.read().await.control.clone();
+        if control.running.swap(true, Ordering::SeqCst) {
+            control.notify.notify_one();
+            return;
+        }
+        loop {
+            let wd = Some(self.cfg.base_dir.clone());
+            orchestrator::drive(self.registry.clone(), rec.clone(), self.cfg.orchestrator.max_parallel, wd).await;
+            let sentie = if self.cfg.orchestrator.synthesize { self.sentie_opt() } else { None };
+            let fb = if self.cfg.orchestrator.synthesize { self.fallback_planners().await } else { Vec::new() };
+            orchestrator::synthesize(&rec, sentie, fb).await;
+            let finished = rec.read().await.status.is_finished();
+            if finished {
+                self.persist(&rec).await;
+                let notify = rec.read().await.notify_teams;
+                if notify {
+                    self.notify_teams_task(&rec).await;
+                }
+            }
+            control.running.store(false, Ordering::SeqCst);
+            // the user may have re-opened a step while we were finishing
+            let more = {
+                let r = rec.read().await;
+                !r.status.is_finished() && r.steps.values().any(|s| !s.status.is_terminal())
+            };
+            if !more || control.running.swap(true, Ordering::SeqCst) {
+                break;
+            }
+        }
+    }
+
+    async fn notify_teams_task(&self, rec: &SharedTask) {
+        let r = rec.read().await.clone();
+        let facts = [
+            ("Status", format!("{:?}", r.status)),
+            ("Planner", r.plan.as_ref().map(|p| p.planner.clone()).unwrap_or_default()),
+            ("Agents", r.steps.values().map(|s| s.agent.clone()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")),
+        ];
+        let title = format!("Kiro Spaces · {}", r.task.chars().take(80).collect::<String>());
+        if let Err(e) = self.teams_notify_card(&title, r.answer.as_deref().unwrap_or(""), &facts).await {
+            tracing::warn!("Teams notify failed: {e:#}");
+        }
+    }
+
+    /// Apply a user action (approve, pause, edit a step, retry, …) and make
+    /// sure the executor picks it up. Returns the updated task.
+    pub async fn control(self: &Arc<Self>, id: &str, action: orchestrator::Action) -> Result<TaskRecord> {
+        let mut found = None;
+        for t in self.tasks.read().await.iter() {
+            if t.read().await.id.to_string() == id {
+                found = Some(t.clone());
+                break;
+            }
+        }
+        let rec = found.ok_or_else(|| anyhow::anyhow!("unknown task '{id}' (only tasks of this server session can be changed)"))?;
+        let known: BTreeSet<String> = self.registry.list().await.into_iter().map(|a| a.id).collect();
+        let needs_runner = {
+            let mut r = rec.write().await;
+            if r.status == orchestrator::TaskStatus::Planning && !matches!(action, orchestrator::Action::Cancel | orchestrator::Action::Message { .. } | orchestrator::Action::SetMode { .. }) {
+                anyhow::bail!("the plan is still being made");
+            }
+            orchestrator::apply(&mut r, action, &known).map_err(|e| anyhow::anyhow!(e))?;
+            r.wake();
+            !r.status.is_finished() || r.status == orchestrator::TaskStatus::Cancelled
+        };
+        if needs_runner && rec.read().await.status != orchestrator::TaskStatus::Planning {
+            let hub = self.clone();
+            let rec2 = rec.clone();
+            tokio::spawn(async move { hub.run_task(rec2).await });
+        }
+        let out = rec.read().await.clone();
+        Ok(out)
+    }
+
+    /// Agent declarations from the config and built-ins (config wins).
+    fn declared_agents(&self) -> Vec<AgentConfig> {
+        let configured: BTreeSet<&str> = self.cfg.agents.iter().map(|a| a.id.as_str()).collect();
+        let mut v: Vec<AgentConfig> = builtin_agents().into_iter().filter(|b| !configured.contains(b.id.as_str())).collect();
+        v.extend(self.cfg.agents.iter().cloned());
+        v
+    }
+
+    fn declared(&self, id: &str) -> Result<AgentConfig> {
+        self.declared_agents().into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("unknown agent '{id}'"))
+    }
+
+    /// Every provider connection: how it signs in, whether it is enabled and
+    /// healthy, and whether an API key is set (never the key itself).
+    pub async fn connections(&self) -> Vec<Value> {
+        use crate::connections as conn;
+        let overrides = self.overrides.read().await.clone();
+        let mut set = tokio::task::JoinSet::new();
+        for c in self.declared_agents() {
+            let agent = self.registry.get(&c.id).await;
+            set.spawn(async move {
+                let health = match &agent {
+                    Some(a) => match tokio::time::timeout(Duration::from_secs(8), a.health()).await {
+                        Ok(h) => Some(h),
+                        Err(_) => Some(Health { state: crate::agents::HealthState::Unknown, detail: "health check timed out".into() }),
+                    },
+                    None => None,
+                };
+                (c, health)
+            });
+        }
+        let mut rows = Vec::new();
+        while let Some(Ok((c, health))) = set.join_next().await {
+            let enabled = overrides.get(&c.id).copied().unwrap_or(c.enabled);
+            let key = conn::key_name(&c);
+            let login = self.logins.get(&c.id).await;
+            rows.push(json!({
+                "id": c.id,
+                "name": c.name.clone().unwrap_or_else(|| c.id.clone()),
+                "kind": c.kind,
+                "enabled": enabled,
+                "registered": health.is_some(),
+                "auth": conn::auth_method(&c),
+                "login": conn::login_spec(&c),
+                "key_name": key,
+                "key_source": key.as_deref().and_then(crate::secrets::source),
+                "health": health,
+                "login_session": login,
+            }));
+        }
+        rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        rows
+    }
+
+    /// Enable or disable an agent from the console (persisted in the data dir).
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<Vec<String>> {
+        self.declared(id)?;
+        let body = {
+            let mut o = self.overrides.write().await;
+            o.insert(id.to_string(), enabled);
+            serde_json::to_string_pretty(&*o)?
+        };
+        tokio::fs::create_dir_all(&self.data_dir).await?;
+        tokio::fs::write(self.data_dir.join("agent_overrides.json"), body).await?;
+        self.reload().await
+    }
+
+    /// Save (or remove, with `None`) the API key of an API-key agent.
+    pub async fn set_api_key(&self, id: &str, value: Option<&str>) -> Result<()> {
+        let c = self.declared(id)?;
+        let name = crate::connections::key_name(&c).ok_or_else(|| anyhow!("agent '{id}' does not use an API key"))?;
+        crate::secrets::set(&name, value)?;
+        self.health_cache.lock().await.remove(id);
+        Ok(())
+    }
+
+    pub async fn start_login(&self, id: &str, terminal: bool) -> Result<Value> {
+        let c = self.declared(id)?;
+        let spec = crate::connections::login_spec(&c).ok_or_else(|| anyhow!("agent '{id}' has no sign-in command (set login_command in kspaces.toml)"))?;
+        self.health_cache.lock().await.remove(id);
+        if terminal || spec.terminal {
+            let msg = crate::connections::open_terminal(&spec.command).await?;
+            return Ok(json!({"terminal": true, "message": msg, "command": spec.command}));
+        }
+        Ok(json!(self.logins.start(id, &spec).await?))
     }
 
     async fn persist(&self, rec: &SharedTask) {

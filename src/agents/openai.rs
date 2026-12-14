@@ -49,7 +49,7 @@ impl OpenAiAgent {
     }
 
     fn api_key(&self) -> Option<String> {
-        self.cfg.api_key_env.as_ref().and_then(|k| std::env::var(k).ok()).filter(|s| !s.is_empty())
+        self.cfg.api_key_env.as_deref().and_then(crate::secrets::var)
     }
 }
 

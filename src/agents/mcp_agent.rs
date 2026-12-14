@@ -38,7 +38,7 @@ impl McpAgent {
             AgentKind::McpHttp => {
                 let url = self.cfg.url.as_deref().ok_or_else(|| anyhow!("mcp-http agent needs url"))?;
                 let mut headers = std::collections::BTreeMap::new();
-                if let Some(k) = self.cfg.api_key_env.as_ref().and_then(|e| std::env::var(e).ok()) {
+                if let Some(k) = self.cfg.api_key_env.as_deref().and_then(crate::secrets::var) {
                     headers.insert("Authorization".to_string(), format!("Bearer {k}"));
                 }
                 McpClient::connect_http(url, headers, timeout).await?

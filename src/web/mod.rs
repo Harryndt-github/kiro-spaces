@@ -68,6 +68,13 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/plan", post(plan))
         .route("/api/tasks", get(tasks).post(submit))
         .route("/api/tasks/{id}", get(task))
+        .route("/api/tasks/{id}/control", post(task_control))
+        .route("/api/connections", get(connections))
+        .route("/api/connections/{id}/enabled", post(connection_enabled))
+        .route("/api/connections/{id}/key", axum::routing::put(connection_key_set).delete(connection_key_delete))
+        .route("/api/connections/{id}/login", get(connection_login_get).post(connection_login_start))
+        .route("/api/connections/{id}/login/input", post(connection_login_input))
+        .route("/api/connections/{id}/login/cancel", post(connection_login_cancel))
         .route("/api/orchestrator", get(orch_status))
         .route("/api/orchestrator/start", post(orch_start))
         .route("/api/orchestrator/stop", post(orch_stop))
@@ -188,6 +195,9 @@ struct TaskBody {
     wait: bool,
     #[serde(default)]
     notify_teams: bool,
+    /// auto | approve_plan | step
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 async fn plan(State(st): State<AppState>, Json(b): Json<TaskBody>) -> ApiResult<Value> {
@@ -198,7 +208,11 @@ async fn submit(State(st): State<AppState>, Json(b): Json<TaskBody>) -> ApiResul
     if b.task.trim().is_empty() {
         return Err(anyhow::anyhow!("task is empty").into());
     }
-    let rec = st.hub.submit(&b.task, "web", b.agents, b.wait, b.notify_teams).await;
+    let mode: crate::orchestrator::RunMode = b.mode.as_deref().unwrap_or("auto").parse().map_err(|e: String| anyhow::anyhow!(e))?;
+    if b.wait && mode != crate::orchestrator::RunMode::Auto {
+        return Err(anyhow::anyhow!("wait=true needs mode=auto (other modes wait for your approval)").into());
+    }
+    let rec = st.hub.submit_with(&b.task, "web", b.agents, b.wait, b.notify_teams, mode).await;
     let r = rec.read().await.clone();
     Ok(Json(json!(r)))
 }
@@ -210,6 +224,93 @@ async fn tasks(State(st): State<AppState>) -> ApiResult<Value> {
 async fn task(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
     let t = st.hub.task(&id).await.ok_or_else(|| anyhow::anyhow!("unknown task"))?;
     Ok(Json(json!(t)))
+}
+
+/// Change a task while it runs: approve the plan or a step, pause, resume,
+/// cancel, edit/add/skip/retry steps, or add a note for the agents.
+/// Body: `{"action": "retry_step", "step": "s2", "feedback": "…"}` etc.
+async fn task_control(State(st): State<AppState>, Path(id): Path<String>, Json(a): Json<crate::orchestrator::Action>) -> ApiResult<Value> {
+    Ok(Json(json!(st.hub.control(&id, a).await?)))
+}
+
+/// Sign-in and key endpoints change this machine: allow them only on a
+/// loopback bind or behind the API token.
+fn guard_admin(st: &AppState) -> Result<(), ApiError> {
+    let bind = &st.hub.cfg.server.bind;
+    let local = bind.starts_with("127.") || bind.starts_with("localhost") || bind.starts_with("[::1]");
+    if local || st.token.is_some() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("the server listens on {bind} without an API token: set server.api_token_env to manage connections remotely").into())
+    }
+}
+
+async fn connections(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!(st.hub.connections().await)))
+}
+
+#[derive(Deserialize)]
+struct EnabledBody {
+    enabled: bool,
+}
+
+async fn connection_enabled(State(st): State<AppState>, Path(id): Path<String>, Json(b): Json<EnabledBody>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    let warnings = st.hub.set_enabled(&id, b.enabled).await?;
+    Ok(Json(json!({"ok": true, "warnings": warnings})))
+}
+
+#[derive(Deserialize)]
+struct KeyBody {
+    value: String,
+}
+
+async fn connection_key_set(State(st): State<AppState>, Path(id): Path<String>, Json(b): Json<KeyBody>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    if b.value.trim().is_empty() {
+        return Err(anyhow::anyhow!("key is empty").into());
+    }
+    st.hub.set_api_key(&id, Some(&b.value)).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn connection_key_delete(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    st.hub.set_api_key(&id, None).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize, Default)]
+struct LoginBody {
+    #[serde(default)]
+    terminal: bool,
+}
+
+async fn connection_login_start(State(st): State<AppState>, Path(id): Path<String>, body: Option<Json<LoginBody>>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    Ok(Json(st.hub.start_login(&id, b.terminal).await?))
+}
+
+async fn connection_login_get(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(json!(st.hub.logins.get(&id).await)))
+}
+
+#[derive(Deserialize)]
+struct InputBody {
+    text: String,
+}
+
+async fn connection_login_input(State(st): State<AppState>, Path(id): Path<String>, Json(b): Json<InputBody>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    st.hub.logins.input(&id, &b.text).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn connection_login_cancel(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    st.hub.logins.cancel(&id).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn orch_status(State(st): State<AppState>) -> ApiResult<Value> {

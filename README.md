@@ -180,9 +180,71 @@ kspaces plan "Write a spec for SSO login, then implement it, then review it for 
 kspaces run  "..." --notify-teams
 ```
 
-Planner Sentie nhận catalog agent (capabilities, kind, MCP) và phải trả về JSON khớp schema; plan được kiểm tra (agent không tồn tại → định tuyến lại, id trùng, phụ thuộc vòng). Bước độc lập chạy song song (`max_parallel`), bước phụ thuộc nhận output của bước trước làm context, bước có phụ thuộc lỗi bị *skipped*. Lịch sử ghi vào `.kspaces/tasks.jsonl`.
+Planner (Sentie, hoặc chuỗi `fallback_planner`) nhận catalog agent và trả về JSON khớp schema; plan được kiểm tra (agent không tồn tại → định tuyến lại, id trùng, phụ thuộc vòng). Bước độc lập chạy song song (`max_parallel`), bước phụ thuộc nhận output của bước trước làm context. Lịch sử ghi vào `.kspaces/tasks.jsonl`.
+
+#### Bạn điều khiển task khi đang chạy
+
+Tab **Orchestrate** có ba chế độ chạy:
+
+| Chế độ | Hành vi |
+|---|---|
+| **Review the plan first** (`approve_plan`, mặc định trên web) | Lập kế hoạch rồi dừng: bạn sửa từng bước (agent, người review, nội dung, thứ tự), thêm/xoá bước, rồi bấm **Approve & run**. |
+| **Approve every step** (`step`) | Mỗi bước dừng ở trạng thái *needs your OK* trước khi chạy. |
+| **Run automatically** (`auto`) | Chạy thẳng (CLI, MCP, Teams dùng chế độ này). |
+
+Trong lúc chạy hoặc sau khi xong, bạn có thể:
+
+- **Pause / Resume / Cancel** task (Cancel dừng cả bước đang chạy).
+- **Edit** một bước chưa chạy hoặc đã xong; bước bị sửa và các bước phụ thuộc chạy lại.
+- **Run again** với góp ý ("What should change?"): agent nhận câu trả lời cũ cùng góp ý, các bước phụ thuộc chạy lại.
+- **Skip** một bước: các bước sau vẫn chạy (bỏ qua có chủ ý không làm task thất bại).
+- **Add a step** (follow-up) cho task đã xong: task mở lại, chạy bước mới rồi tổng hợp lại.
+- Gửi **ghi chú** cho tất cả agent hoặc một bước: các bước chạy sau đó nhận ghi chú trong prompt.
+
+#### Agent làm việc với nhau
+
+Mỗi bước có thể có `review_by`: một agent khác đọc kết quả, trả lời `APPROVED` hoặc
+`CHANGES REQUESTED` kèm góp ý; agent tác giả sửa lại cho tới khi được duyệt (tối đa
+`max_rounds`, mặc định 2). Planner LLM được hướng dẫn tự gán reviewer cho bước code,
+spec và tài liệu quan trọng; bạn cũng chọn reviewer trong trình sửa bước. Mọi trao đổi
+(plan, output, review, bản sửa, ghi chú của bạn, kết quả) nằm trong khung
+**Conversation** của task.
+
+API: `POST /api/tasks {"task", "mode"}` rồi `POST /api/tasks/{id}/control` với một
+trong các `action`: `approve_plan`, `pause`, `resume`, `cancel`, `set_mode`,
+`set_plan`, `edit_step`, `add_step`, `approve_step`, `retry_step`, `skip_step`,
+`message`. Ví dụ:
+
+```bash
+curl -X POST localhost:7860/api/tasks/$ID/control -H 'content-type: application/json' \
+  -d '{"action":"retry_step","step":"s2","feedback":"Thêm phần xử lý lỗi"}'
+```
 
 ![Orchestrate](docs/ui-orchestrate.png)
+
+### Kết nối (đăng nhập trong app)
+
+Tab **Connections** liệt kê mọi nhà cung cấp, trạng thái kết nối và cách đăng nhập:
+
+- **Subscription sign-in** (Claude Code, Codex, Antigravity, NotebookLM, Kiro): nút
+  **Sign in** chạy lệnh đăng nhập của CLI (`claude auth login`, `codex login`,
+  `nlm login`, …) ngay từ app, hiện link trang đăng nhập và ô dán mã nếu CLI hỏi.
+  CLI chỉ đăng nhập trong màn hình tương tác (Antigravity `agy`) được mở trong
+  Terminal. Mỗi CLI tự lưu phiên đăng nhập trên máy (keychain / thư mục home), nên
+  **chỉ cần đăng nhập một lần**, không phải mở CLI mỗi lần chạy app. Lệnh khác thì đặt
+  `login_command = ["..."]` cho agent.
+- **API key** (Claude API, OpenAI, Gemini): dán key vào ô và **Save**. Key lưu ở
+  `data/secrets.toml` (quyền 0600), được dùng trước biến môi trường và không bao giờ
+  được trả về trình duyệt.
+- Công tắc **on** bật/tắt agent mà không cần sửa `kspaces.toml`
+  (lưu ở `data/agent_overrides.json`).
+
+![Connections](docs/ui-connections.png)
+
+> **Về "SaaS chuẩn":** Kiro Spaces chạy trên máy của bạn và dùng *gói thuê bao cá nhân*
+> qua CLI chính chủ. Một dịch vụ SaaS nhiều người dùng chạy trên server không thể dùng
+> gói thuê bao cá nhân (điều khoản của Anthropic, OpenAI, Google không cho phép chia sẻ
+> hay host chúng); bản SaaS phải dùng API key (của từng người dùng hoặc của tổ chức).
 
 ## Space
 
@@ -211,6 +273,8 @@ capabilities = ["review", "rust"]
 - Mặc định bind `127.0.0.1`. Khi mở ra ngoài, đặt `server.api_token_env` để yêu cầu `Authorization: Bearer` cho `/api` và `/mcp`.
 - `harness.allow_shell = false` tắt các tool chạy lệnh (`harness_debug`, git).
 - Webhook Teams được xác thực HMAC-SHA256 (so sánh constant-time).
+- Các endpoint của Connections (chạy lệnh đăng nhập, lưu key, bật/tắt agent) bị từ chối
+  khi server nghe ngoài `127.0.0.1` mà chưa đặt `server.api_token_env`.
 
 ## Kiểm thử
 
@@ -218,7 +282,7 @@ capabilities = ["review", "rust"]
 cargo test
 ```
 
-46 test (41 unit + 5 integration): mock llama-server cho Sentie, mock Microsoft Graph Copilot, `kiro-cli` giả lập, chạy binary `kspaces mcp` thật qua stdio, MCP qua HTTP, webhook Teams có chữ ký, proxy Space app.
+68 test (58 unit + 10 integration): mock llama-server cho Sentie, mock Microsoft Graph Copilot, `kiro-cli` giả lập, chạy binary `kspaces mcp` thật qua stdio, MCP qua HTTP, webhook Teams có chữ ký, proxy Space app, vòng tác giả ↔ reviewer, duyệt kế hoạch / từng bước / chạy lại với góp ý / huỷ qua REST, và lưu API key không lộ ra API.
 
 ## Giấy phép
 
