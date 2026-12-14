@@ -39,7 +39,7 @@ impl McpClient {
         workdir: Option<&Path>,
         timeout: Duration,
     ) -> Result<Self> {
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(crate::agents::process::resolve_program(program));
         cmd.args(args)
             .envs(env)
             .stdin(Stdio::piped())

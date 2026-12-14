@@ -56,6 +56,37 @@ cargo build --release
 ./target/release/kspaces serve         # http://127.0.0.1:7860
 ```
 
+### Cài trên Windows
+
+Cần Git, Rust (MSVC) và Visual Studio Build Tools (C++) để biên dịch. Chạy trong PowerShell:
+
+```powershell
+winget install Git.Git Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Mở PowerShell mới rồi build và cài `kspaces.exe` vào `%USERPROFILE%\.cargo\bin` (rustup đã thêm thư mục này vào PATH):
+
+```powershell
+git clone https://github.com/Harryndt-github/kiro-spaces.git; cd kiro-spaces
+cargo install --path .
+kspaces init
+kspaces serve
+```
+
+Cài các CLI rồi đăng nhập từ tab **Connections** (mỗi máy đăng nhập một lần; phiên
+đăng nhập không chép được từ máy khác):
+
+```powershell
+irm https://claude.ai/install.ps1 | iex      # Claude Code (bản native claude.exe)
+npm install -g @openai/codex                 # Codex (cần Node.js)
+```
+
+Trên Windows, `claude`/`codex` cài qua npm là file `.cmd`; Kiro Spaces tự tìm theo
+`PATHEXT`. File `.cmd` không nhận xuống dòng trong tham số, nên prompt truyền qua
+tham số (`{system}`, `{prompt}`) được nối thành một dòng: nên dùng bản `claude.exe`
+native ở trên. Nút "Open in Terminal" mở một cửa sổ Command Prompt.
+
 ### Tích hợp vào Kiro
 
 ```bash
@@ -234,10 +265,10 @@ Tab **Connections** liệt kê mọi nhà cung cấp, trạng thái kết nối 
   **chỉ cần đăng nhập một lần**, không phải mở CLI mỗi lần chạy app. Lệnh khác thì đặt
   `login_command = ["..."]` cho agent.
 - **API key** (Claude API, OpenAI, Gemini): dán key vào ô và **Save**. Key lưu ở
-  `data/secrets.toml` (quyền 0600), được dùng trước biến môi trường và không bao giờ
+  `.kspaces/secrets.toml` (quyền 0600 trên macOS/Linux), được dùng trước biến môi trường và không bao giờ
   được trả về trình duyệt.
 - Công tắc **on** bật/tắt agent mà không cần sửa `kspaces.toml`
-  (lưu ở `data/agent_overrides.json`).
+  (lưu ở `.kspaces/agent_overrides.json`).
 
 ![Connections](docs/ui-connections.png)
 

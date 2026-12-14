@@ -142,7 +142,7 @@ impl SentieRuntime {
         let mut guard = self.child.lock().await;
         if guard.is_none() {
             tracing::info!(model = %self.model_path.display(), "starting llama-server for Sentie");
-            let child = Command::new(&self.cfg.llama_server_bin)
+            let child = Command::new(crate::agents::process::resolve_program(&self.cfg.llama_server_bin))
                 .args(self.server_args())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

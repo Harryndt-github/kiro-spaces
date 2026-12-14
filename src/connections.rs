@@ -50,7 +50,7 @@ pub fn login_spec(cfg: &AgentConfig) -> Option<LoginSpec> {
         AgentKind::KiroCli => Some("kiro-cli"),
         _ => None,
     })?;
-    let base = std::path::Path::new(program).file_name()?.to_str()?.to_string();
+    let base = std::path::Path::new(program).file_stem()?.to_str()?.to_lowercase();
     let (command, terminal): (Vec<&str>, bool) = match base.as_str() {
         "claude" => (vec![program, "auth", "login"], false),
         "codex" => (vec![program, "login"], false),
@@ -141,7 +141,7 @@ impl LoginManager {
             }
         }
         let (program, args) = spec.command.split_first().context("empty login command")?;
-        let mut child = tokio::process::Command::new(program)
+        let mut child = tokio::process::Command::new(crate::agents::process::resolve_program(program))
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -218,7 +218,11 @@ impl LoginManager {
         let s = self.sessions.lock().await.get(agent).cloned().context("no sign-in in progress")?;
         let pid = s.lock().await.pid;
         if let (Some(pid), true) = (pid, s.lock().await.running) {
-            let _ = tokio::process::Command::new("kill").arg(pid.to_string()).status().await;
+            if cfg!(windows) {
+                let _ = tokio::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status().await;
+            } else {
+                let _ = tokio::process::Command::new("kill").arg(pid.to_string()).status().await;
+            }
         }
         Ok(())
     }
@@ -237,6 +241,13 @@ fn shell_quote(a: &str) -> String {
 /// first terminal emulator found.
 pub async fn open_terminal(command: &[String]) -> Result<String> {
     let line = command.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+    if cfg!(windows) {
+        // new console window that stays open after the command
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", "start", "Kiro Spaces sign-in", "cmd", "/K"]).args(command);
+        c.spawn().context("opening a Command Prompt window")?;
+        return Ok(format!("Opened a Command Prompt running `{}`", command.join(" ")));
+    }
     if cfg!(target_os = "macos") {
         let script = format!("tell application \"Terminal\"\nactivate\ndo script \"{}\"\nend tell", line.replace('\\', "\\\\").replace('"', "\\\""));
         let st = tokio::process::Command::new("osascript").arg("-e").arg(&script).status().await.context("running osascript")?;
@@ -255,7 +266,7 @@ pub async fn open_terminal(command: &[String]) -> Result<String> {
 }
 
 fn which(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
+    crate::agents::process::which(cmd).is_some()
 }
 
 #[cfg(test)]

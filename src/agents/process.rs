@@ -37,8 +37,12 @@ pub async fn run_capture(
     stdin: Option<String>,
     timeout: Duration,
 ) -> Result<CommandOutput> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
+    let resolved = resolve_program(program);
+    let is_batch = Path::new(&resolved).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    // Windows cannot pass line breaks to .cmd/.bat shims (npm-installed CLIs)
+    let args: Vec<String> = if is_batch { args.iter().map(|a| a.replace("\r\n", " ").replace(['\n', '\r'], " ")).collect() } else { args.to_vec() };
+    let mut cmd = Command::new(resolved);
+    cmd.args(&args)
         .envs(env)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -82,6 +86,7 @@ pub async fn run_capture(
 /// Spawn, retrying briefly on ETXTBSY: a just-written script can still be held
 /// open for writing by a child forked concurrently by another thread.
 fn spawn_retrying(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
+    #[cfg_attr(not(unix), allow(unused_mut, unused_variables))]
     let mut attempt = 0;
     loop {
         match cmd.spawn() {
@@ -95,15 +100,37 @@ fn spawn_retrying(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
     }
 }
 
+/// File names `program` may have on disk: on Windows also `program.exe`,
+/// `program.cmd`, … (PATHEXT), since npm installs CLIs as `.cmd` shims.
+fn candidates(program: &str) -> Vec<String> {
+    let mut v = vec![program.to_string()];
+    if cfg!(windows) && Path::new(program).extension().is_none() {
+        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        v = exts.split(';').filter(|e| !e.is_empty()).map(|e| format!("{program}{}", e.to_lowercase())).collect();
+    }
+    v
+}
+
 /// Locate an executable on PATH (or accept an explicit path).
 pub fn which(program: &str) -> Option<std::path::PathBuf> {
     let p = Path::new(program);
     if p.components().count() > 1 {
-        return p.is_file().then(|| p.to_path_buf());
+        return candidates(program).into_iter().map(std::path::PathBuf::from).find(|c| c.is_file());
     }
     std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).map(|d| d.join(program)).find(|c| c.is_file())
+        std::env::split_paths(&paths).find_map(|d| candidates(program).into_iter().map(|n| d.join(n)).find(|c| c.is_file()))
     })
+}
+
+/// The program to spawn: on Windows the full path found on PATH (so `claude`
+/// runs `claude.cmd`); elsewhere `program` unchanged.
+pub fn resolve_program(program: &str) -> std::ffi::OsString {
+    if cfg!(windows) {
+        if let Some(p) = which(program) {
+            return p.into_os_string();
+        }
+    }
+    program.into()
 }
 
 pub struct ProcessAgent {

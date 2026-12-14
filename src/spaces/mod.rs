@@ -268,7 +268,7 @@ impl SpaceManager {
         if matches!(rt.status, SpaceStatus::Running | SpaceStatus::Starting) {
             return Ok(rt.status);
         }
-        let mut cmd = Command::new(&app.command);
+        let mut cmd = Command::new(crate::agents::process::resolve_program(&app.command));
         cmd.args(&app.args)
             .envs(&app.env)
             .current_dir(&s.dir)
