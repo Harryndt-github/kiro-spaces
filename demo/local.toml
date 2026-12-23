@@ -1,0 +1,48 @@
+# Local-only demo. Run from source with python3 on PATH.
+[server]
+bind = "127.0.0.1:7860"
+data_dir = ".kspaces"
+spaces_dir = "empty-spaces"
+
+[orchestrator]
+enabled = false
+autostart = false
+synthesize = false
+
+[harness]
+allow_shell = false
+personas = []
+
+[[agents]]
+id = "kiro"
+kind = "kiro-cli"
+enabled = false
+
+[[agents]]
+id = "copilot-teams"
+kind = "copilot-teams"
+enabled = false
+
+[[agents]]
+id = "direct"
+kind = "process"
+capabilities = ["general"]
+command = "python3"
+args = ["worker.py", "direct"]
+output_format = "json"
+
+[[agents]]
+id = "ledger"
+kind = "process"
+capabilities = ["data"]
+command = "python3"
+args = ["worker.py", "ledger"]
+output_format = "json"
+
+[[agents]]
+id = "audit"
+kind = "process"
+capabilities = ["review"]
+command = "python3"
+args = ["worker.py", "audit"]
+output_format = "json"

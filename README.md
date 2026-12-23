@@ -1,320 +1,78 @@
-# 🛰️ Kiro Spaces
+<p align="center"><img src="docs/mark.png" width="100" height="100" alt="Kiro Spaces branching K symbol"></p>
 
-**Kiro Spaces** là một ứng dụng/tính năng viết bằng **Rust**, hoạt động như *Hugging Face Spaces cho AI Agent* và tích hợp trực tiếp vào **Kiro** qua MCP.
+# Kiro Spaces
 
-| Yêu cầu | Cách đáp ứng |
-|---|---|
-| Quản lý tất cả Agent từ một giao diện chung, gồm **Kiro** và **Copilot trong Microsoft Teams** | Web console `kspaces serve` (gallery Spaces, bảng Agents, health check, hỏi trực tiếp) + CLI + MCP. Agent `kiro` (Kiro CLI) và `copilot-teams` (Microsoft Graph Copilot Chat API + Teams webhook) có sẵn. |
-| Tích hợp model **Sentie1.0-3B.F16.gguf** để điều phối, chia việc cho các LLM/agent có MCP | `orchestrator` chạy GGUF bằng llama.cpp `llama-server` (tự khởi động), sinh plan JSON **bị ràng buộc bằng JSON-schema** (trường `agent` là enum các agent đã đăng ký), thực thi DAG song song, rồi tổng hợp kết quả. Có planner heuristic dự phòng khi model chưa sẵn sàng. |
-| Tích hợp bộ harness như **[ECC](https://github.com/affaan-m/ECC)** cho review code, phát triển AI Agent, debug | Nạp toàn bộ `agents/`, `commands/`, `skills/` của ECC (bundle sẵn một phần, `kspaces ecc sync` để lấy đủ 72 agents · 99 commands · 328 skills). Review (checklist tĩnh + ECC `code-reviewer`), Debug (parse lỗi build + ECC `build-error-resolver`), Eval agent (kiểu ECC `agent-eval`), scaffold Space mới, xuất ECC sang `.kiro/`. |
+**Run a task across agents, inspect each handoff and see what the extra steps cost.**
 
-![Spaces](docs/ui-spaces.png)
+[![CI](https://github.com/Harryndt-github/kiro-spaces/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Harryndt-github/kiro-spaces/actions/workflows/ci.yml)
+[![License MIT](https://img.shields.io/badge/License-MIT-37d5ad)](LICENSE)
+[Tiếng Việt](README.vi.md) · [Architecture](docs/architecture.md) · [Benchmark](benchmarks/README.md) · [Contribute](CONTRIBUTING.md)
 
-## Kiến trúc
+Kiro Spaces is an independent Rust project for developers comparing single-agent and multi-agent workflows. Start a local hub, connect a process, model API or MCP server, then inspect the plan before work begins. You can edit a step, send it back for review and rerun dependent steps.
 
-```
-                ┌──────────── Kiro IDE / Kiro CLI ────────────┐
-                │  .kiro/settings/mcp.json → kspaces mcp      │
-                └───────────────┬─────────────────────────────┘
- Teams channel ── outgoing webhook (HMAC) ──┐   │ MCP (stdio | HTTP /mcp)
- Teams channel ◀─ Adaptive Card (incoming) ─┤   ▼
-                                     ┌──────────────────────────┐   Web console :7860
-                                     │           Hub            │◀─ REST /api/*
-                                     │ registry · spaces · tasks│
-                                     └──┬───────────┬───────────┘
-              Sentie1.0-3B.F16.gguf ◀───┤ plan/route│ execute DAG (song song)
-              (llama-server, JSON schema)           ▼
-   ┌────────┬──────────────┬──────────┬────────────┬────────────┬──────────────┐
-   │ kiro   │ copilot-teams│ mcp-stdio│ mcp-http   │ openai-compat│ ecc-* persona│ process / Space
-   │kiro-cli│ Graph Copilot│  server  │  server    │ Ollama/vLLM… │ (ECC prompt) │
-   └────────┴──────────────┴──────────┴────────────┴────────────┴──────────────┘
+## Try the one-cent demo
+
+You need stable Rust, Cargo and Python 3.10+ on your path. The first build downloads the locked Rust dependencies. The demo runs locally without accounts, API keys or model weights.
+
+```sh
+git clone https://github.com/Harryndt-github/kiro-spaces.git
+cd kiro-spaces
+cargo build --locked
+./target/debug/kspaces -c demo/local.toml serve
 ```
 
-| Module | Nội dung |
-|---|---|
-| `src/agents/` | Trait `Agent` + 7 connector: `kiro-cli`, `copilot-teams`, `mcp-stdio`, `mcp-http`, `openai`, `process`, `persona` (ECC) |
-| `src/spaces/` | Space = thư mục `spaces/<id>/` có `space.toml` + `README.md`; start/stop app, log, readiness, reverse proxy `/spaces/<id>/app/` |
-| `src/orchestrator/` | `sentie.rs` (quản lý llama-server + GGUF), `planner.rs` (plan có schema, kiểm tra/sửa plan, heuristic), `mod.rs` (thực thi DAG, tổng hợp) |
-| `src/mcp/` | MCP client (stdio + Streamable HTTP/SSE) và server (tools, prompts = ECC commands, resources = ECC agents) |
-| `src/harness/` | `ecc.rs` (catalog ECC), `review.rs`, `debug.rs`, `eval.rs`, `scaffold.rs`, `kiro_export.rs` |
-| `src/integrations/teams.rs` | Xác thực HMAC outgoing webhook, Adaptive Card |
-| `src/web/` | REST API, `/mcp`, `/integrations/teams/outgoing`, giao diện một file |
+Open [the local lab](http://127.0.0.1:7860/demo) and choose **Run locally**. Three entries add up to 900 cents. The expected amount is 899. Look for the one-cent difference in the trace, change the expected amount to 900 and try again. Switch to **Single worker** to see what changes.
 
-## Bắt đầu nhanh
+| Mode | What runs | What to inspect |
+| --- | --- | --- |
+| Single worker | One Python process adds and compares | Final result and wall time |
+| Ledger → Audit | One process adds, another receives the total through the Rust executor | Step order, dependency context and individual timings |
 
-```bash
-cargo build --release
+In the [Linux baseline](benchmarks/baseline.csv), each mode passed all 30 checks. Median time was 46.69 ms with one process and 63.25 ms with two.
+
+These workers use deterministic arithmetic. The [benchmark](benchmarks/README.md) measures orchestration overhead and output correctness. It does not measure the reasoning quality of a model.
+
+## Inspect a run from the terminal
+
+Run from the repository root. The demo configuration keeps its history in `demo/.kspaces/`.
+
+```sh
+./target/debug/kspaces -c demo/local.toml run --json --agents ledger,audit \
+  "data entries=109,790,1 then review target=899"
+./target/debug/kspaces -c demo/local.toml usage --json
 ```
 
-```bash
-./target/release/kspaces init          # tạo kspaces.toml, spaces/, models/
+The final step should return `CHECK total=900 delta=1`. Try moving the first task to a different worker or adding a [test case](benchmarks/compare.py).
+
+## Connect your own agents
+
+1. Read [the security guide](SECURITY.md). Inspect the commands and tool permissions in [the full configuration example](kspaces.example.toml).
+2. Run `./target/debug/kspaces init` in a trusted workspace. Edit the resulting `kspaces.toml`. Keep only the integrations you intend to use and explicitly disable unwanted built-ins.
+3. Set credentials outside Git. For a local model, configure a llama.cpp endpoint or a GGUF file. For API agents, verify that the model identifier and API options match your account.
+4. Run `./target/debug/kspaces agents --health` and `./target/debug/kspaces serve`. Open the [console](http://127.0.0.1:7860/). Stop the demo first if it is using the same port.
+
+| Goal | Start here |
+| --- | --- |
+| Approve a proposed plan or review individual steps | **Orchestrate** in the web console |
+| Connect a local process or model provider | [Agent adapters](src/agents) and [example configuration](kspaces.example.toml) |
+| Use the hub through MCP | `kspaces mcp` on stdio or `/mcp` on the HTTP server |
+| Create a reusable agent | [Example Spaces](spaces) and `kspaces new my-agent` |
+| Compare repeated answers | [Evaluation suite](spaces/release-notes/eval.toml) and [scoring logic](src/harness/eval.rs) |
+| Review routing and usage limits | [Architecture and limits](docs/architecture.md) |
+
+Use `./target/debug/kspaces` in place of `kspaces` unless installed on your path. Remote providers can bill for requests. Token and cost fields depend on what each adapter receives. Local budgets are routing hints.
+
+## Development
+
+```sh
+cargo test --locked --all-targets
+cargo build --locked
+python3 demo/smoke.py
+python3 benchmarks/compare.py > target/comparison.csv
 ```
 
-Đặt model vào `models/Sentie1.0-3B.F16.gguf` và cài llama.cpp (`llama-server` trong PATH), hoặc trỏ `orchestrator.endpoint` tới một server OpenAI-compatible đang chạy GGUF đó.
+Contributions are welcome, particularly small examples of incorrect routing or lost context. Include the expected plan and synthetic inputs. See [contributing](CONTRIBUTING.md), [release notes](CHANGELOG.md) and [security](SECURITY.md).
 
-```bash
-./target/release/kspaces serve         # http://127.0.0.1:7860
-```
+## License and attribution
 
-### Cài trên Windows
-
-Cần Git, Rust (MSVC) và Visual Studio Build Tools (C++) để biên dịch. Chạy trong PowerShell:
-
-```powershell
-winget install Git.Git Rustlang.Rustup
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-```
-
-Mở PowerShell mới rồi build và cài `kspaces.exe` vào `%USERPROFILE%\.cargo\bin` (rustup đã thêm thư mục này vào PATH):
-
-```powershell
-git clone https://github.com/Harryndt-github/kiro-spaces.git; cd kiro-spaces
-cargo install --path .
-kspaces init
-kspaces serve
-```
-
-Cài các CLI rồi đăng nhập từ tab **Connections** (mỗi máy đăng nhập một lần; phiên
-đăng nhập không chép được từ máy khác):
-
-```powershell
-irm https://claude.ai/install.ps1 | iex      # Claude Code (bản native claude.exe)
-npm install -g @openai/codex                 # Codex (cần Node.js)
-```
-
-Trên Windows, `claude`/`codex` cài qua npm là file `.cmd`; Kiro Spaces tự tìm theo
-`PATHEXT`. File `.cmd` không nhận xuống dòng trong tham số, nên prompt truyền qua
-tham số (`{system}`, `{prompt}`) được nối thành một dòng: nên dùng bản `claude.exe`
-native ở trên. Nút "Open in Terminal" mở một cửa sổ Command Prompt.
-
-### Tích hợp vào Kiro
-
-```bash
-kspaces kiro export --target /path/to/your/project
-```
-
-Lệnh ghi vào workspace Kiro:
-
-- `.kiro/settings/mcp.json` — server `kiro-spaces` (stdio; `--remote http://127.0.0.1:7860/mcp` để dùng HTTP). Các server khác được giữ nguyên.
-- `.kiro/steering/kiro-spaces.md` (always) + `ecc-<agent>.md` (manual, gọi bằng `#ecc-code-reviewer`).
-- `.kiro/agents/ecc-*.json` — custom agent cho Kiro CLI (`kiro-cli chat --agent ecc-code-reviewer`).
-- `.kiro/hooks/ecc-review-on-save.kiro.hook`, `ecc-debug-build.kiro.hook`.
-
-MCP tools Kiro nhìn thấy: `agents_list`, `agent_invoke`, `plan_task`, `orchestrate`, `orchestrator_status`, `spaces_list`, `space_control`, `ecc_catalog`, `ecc_get`, `harness_review`, `harness_debug`, `harness_eval`, `teams_notify`. ECC commands được expose thành MCP prompts (`ecc-code-review`, `ecc-plan`, …), ECC agents thành resources `ecc://agent/<name>`.
-
-### Microsoft Teams / Copilot
-
-| Chiều | Cấu hình |
-|---|---|
-| Hub → Copilot | `MS_GRAPH_TOKEN` = delegated Graph token của user có license Microsoft 365 Copilot, hoặc `tenant_id` + `client_id` + `refresh_token_env` để tự refresh. Gọi `POST /copilot/conversations` rồi `/chat`. |
-| Teams → Hub | Tạo *Outgoing webhook* trong Teams trỏ tới `https://<host-public>/integrations/teams/outgoing`, đặt security token vào `TEAMS_OUTGOING_SECRET`. @mention kèm task → hub trả lời ngay (giới hạn 5 s của Teams) rồi điều phối nền. Lệnh: `help`, `agents`, `status <task-id>`. |
-| Hub → Teams | `TEAMS_INCOMING_WEBHOOK_URL` (Workflows/incoming webhook) — kết quả gửi dạng Adaptive Card. |
-
-### Harness ECC
-
-```bash
-kspaces ecc sync                                  # clone ECC vào vendor/ECC, rồi đặt harness.ecc_path
-kspaces ecc list skill -q eval
-kspaces review                                    # review thay đổi chưa commit; exit 2 nếu Block (dùng cho CI/pre-commit)
-kspaces review --base origin/main --backend kiro  # chạy pass LLM bằng Kiro
-kspaces debug cargo test                          # parse lỗi rustc/tsc/gcc/go/python + kế hoạch sửa tối thiểu
-kspaces new my-agent --template persona --persona security-reviewer
-kspaces eval spaces/release-notes/eval.toml --agents release-notes
-```
-
-Verdict theo đúng tiêu chí ECC: **Approve** (không CRITICAL/HIGH) · **Warning** (chỉ HIGH) · **Block** (có CRITICAL). Snippet chứa secret được che trong báo cáo.
-
-![Harness](docs/ui-harness.png)
-
-### Claude, OpenAI, Gemini
-
-Mỗi hãng có hai cách kết nối, trộn được trong cùng một task:
-
-| Agent | Cách | Đăng nhập / khóa |
-|---|---|---|
-| `claude-cli` | Claude Code CLI | `claude auth login` (gói Claude.ai Pro/Max) |
-| `codex-cli` | OpenAI Codex CLI | `codex login` (tài khoản ChatGPT) |
-| `claude` | Anthropic API | `ANTHROPIC_API_KEY` (console.anthropic.com) |
-| `openai` | OpenAI API | `OPENAI_API_KEY` (platform.openai.com) |
-| `gemini` | Gemini API | `GEMINI_API_KEY` (aistudio.google.com → *Get API key*) |
-
-- Agent CLI dùng lại gói đang đăng nhập bằng tài khoản Google/Gmail, không cần
-  API key. Chỉ chạy được trên máy cá nhân, bị giới hạn lượt của gói cá nhân;
-  nên chuyển sang agent API khi đưa vào vận hành doanh nghiệp.
-- Gemini dùng API key: từ 18/6/2026 Google ngừng phục vụ tài khoản Google cá
-  nhân trong Gemini CLI (lỗi "This client is no longer supported for Gemini
-  Code Assist for individuals"), nên agent `gemini-cli` để tắt.
-  Xem model dùng được với key của bạn: `kspaces models gemini`.
-- Cấu hình mẫu: Gemini qua API key, Claude và OpenAI qua CLI.
-  `claude`/`openai` (API) để `enabled = false` cho tới khi có khóa.
-- Kiểm tra agent nào sẵn sàng (CLI đã đăng nhập, khóa hợp lệ):
-
-```bash
-kspaces agents --health
-```
-
-- `orchestrator.fallback_planner = "claude, claude-cli, codex-cli, gemini"`:
-  khi Sentie (GGUF) không chạy, agent đầu tiên dùng được trong danh sách sẽ lập
-  kế hoạch và tổng hợp kết quả.
-- Agent `process` nhận `health_command`/`health_expect` để kiểm tra đăng nhập,
-  và `{system}` trong `args` để truyền system prompt (nếu không có, system prompt
-  được ghép vào đầu prompt).
-- Claude API bật sẵn *server-side fallbacks*; Claude có `effort`
-  (`low`…`max`, mặc định `high`), OpenAI/Gemini có `temperature` (chỉ gửi khi đặt).
-
-```bash
-kspaces run --agents claude-cli,codex-cli,gemini \
-  "Viết hàm slugify bằng Rust, tìm hiểu quy tắc slug Unicode, rồi review code"
-```
-
-### NotebookLM
-
-NotebookLM không có API cho tài khoản cá nhân (bản Enterprise cần giấy phép
-Gemini Enterprise). Agent `notebooklm` dùng MCP server không chính thức
-[notebooklm-mcp-cli](https://github.com/jacob-bd/notebooklm-mcp-cli): nó gọi API
-nội bộ của Google bằng cookie trình duyệt, có thể hỏng khi Google thay đổi và
-có thể không phù hợp điều khoản của Google — chỉ nên dùng cá nhân.
-
-```bash
-uv tool install notebooklm-mcp-cli
-```
-```bash
-nlm login
-```
-
-Đặt `tool_args = { notebook_id = "…" }`, kiểm tra tên tham số bằng
-`kspaces tools notebooklm`, rồi bật `enabled = true`.
-
-### Theo dõi token và hạn mức
-
-Mọi lời gọi agent được ghi vào `.kspaces/usage.jsonl`: số lượt, token vào/ra/cache,
-model, chi phí (nếu biết). Xem bằng tab **Usage** hoặc:
-
-```bash
-kspaces usage --quota
-```
-
-- Agent API (Claude, OpenAI): token từ phản hồi và hạn mức thật từ header
-  rate-limit của nhà cung cấp.
-- `claude-cli`, `codex-cli`: token từ đầu ra JSON của CLI; USD của `claude-cli`
-  là giá API tương đương, không phải tiền bị trừ.
-- Gói thuê bao không công bố hạn mức còn lại cho ứng dụng khác, nên bạn đặt
-  `budget` cho từng agent (`calls_5h`, `calls_24h`, `tokens_5h`, `tokens_24h`,
-  `tokens_30d`, `usd_30d`). Khi hết budget, bộ điều phối tự bỏ qua agent đó.
-- `quota_command` chạy lệnh báo hạn mức của chính nhà cung cấp, ví dụ
-  `nlm usage` cho NotebookLM.
-
-### Điều phối
-
-```bash
-kspaces plan "Write a spec for SSO login, then implement it, then review it for security issues and announce it in Teams"
-kspaces run  "..." --notify-teams
-```
-
-Planner (Sentie, hoặc chuỗi `fallback_planner`) nhận catalog agent và trả về JSON khớp schema; plan được kiểm tra (agent không tồn tại → định tuyến lại, id trùng, phụ thuộc vòng). Bước độc lập chạy song song (`max_parallel`), bước phụ thuộc nhận output của bước trước làm context. Lịch sử ghi vào `.kspaces/tasks.jsonl`.
-
-#### Bạn điều khiển task khi đang chạy
-
-Tab **Orchestrate** có ba chế độ chạy:
-
-| Chế độ | Hành vi |
-|---|---|
-| **Review the plan first** (`approve_plan`, mặc định trên web) | Lập kế hoạch rồi dừng: bạn sửa từng bước (agent, người review, nội dung, thứ tự), thêm/xoá bước, rồi bấm **Approve & run**. |
-| **Approve every step** (`step`) | Mỗi bước dừng ở trạng thái *needs your OK* trước khi chạy. |
-| **Run automatically** (`auto`) | Chạy thẳng (CLI, MCP, Teams dùng chế độ này). |
-
-Trong lúc chạy hoặc sau khi xong, bạn có thể:
-
-- **Pause / Resume / Cancel** task (Cancel dừng cả bước đang chạy).
-- **Edit** một bước chưa chạy hoặc đã xong; bước bị sửa và các bước phụ thuộc chạy lại.
-- **Run again** với góp ý ("What should change?"): agent nhận câu trả lời cũ cùng góp ý, các bước phụ thuộc chạy lại.
-- **Skip** một bước: các bước sau vẫn chạy (bỏ qua có chủ ý không làm task thất bại).
-- **Add a step** (follow-up) cho task đã xong: task mở lại, chạy bước mới rồi tổng hợp lại.
-- Gửi **ghi chú** cho tất cả agent hoặc một bước: các bước chạy sau đó nhận ghi chú trong prompt.
-
-#### Agent làm việc với nhau
-
-Mỗi bước có thể có `review_by`: một agent khác đọc kết quả, trả lời `APPROVED` hoặc
-`CHANGES REQUESTED` kèm góp ý; agent tác giả sửa lại cho tới khi được duyệt (tối đa
-`max_rounds`, mặc định 2). Planner LLM được hướng dẫn tự gán reviewer cho bước code,
-spec và tài liệu quan trọng; bạn cũng chọn reviewer trong trình sửa bước. Mọi trao đổi
-(plan, output, review, bản sửa, ghi chú của bạn, kết quả) nằm trong khung
-**Conversation** của task.
-
-API: `POST /api/tasks {"task", "mode"}` rồi `POST /api/tasks/{id}/control` với một
-trong các `action`: `approve_plan`, `pause`, `resume`, `cancel`, `set_mode`,
-`set_plan`, `edit_step`, `add_step`, `approve_step`, `retry_step`, `skip_step`,
-`message`. Ví dụ:
-
-```bash
-curl -X POST localhost:7860/api/tasks/$ID/control -H 'content-type: application/json' \
-  -d '{"action":"retry_step","step":"s2","feedback":"Thêm phần xử lý lỗi"}'
-```
-
-![Orchestrate](docs/ui-orchestrate.png)
-
-### Kết nối (đăng nhập trong app)
-
-Tab **Connections** liệt kê mọi nhà cung cấp, trạng thái kết nối và cách đăng nhập:
-
-- **Subscription sign-in** (Claude Code, Codex, Antigravity, NotebookLM, Kiro): nút
-  **Sign in** chạy lệnh đăng nhập của CLI (`claude auth login`, `codex login`,
-  `nlm login`, …) ngay từ app, hiện link trang đăng nhập và ô dán mã nếu CLI hỏi.
-  CLI chỉ đăng nhập trong màn hình tương tác (Antigravity `agy`) được mở trong
-  Terminal. Mỗi CLI tự lưu phiên đăng nhập trên máy (keychain / thư mục home), nên
-  **chỉ cần đăng nhập một lần**, không phải mở CLI mỗi lần chạy app. Lệnh khác thì đặt
-  `login_command = ["..."]` cho agent.
-- **API key** (Claude API, OpenAI, Gemini): dán key vào ô và **Save**. Key lưu ở
-  `.kspaces/secrets.toml` (quyền 0600 trên macOS/Linux), được dùng trước biến môi trường và không bao giờ
-  được trả về trình duyệt.
-- Công tắc **on** bật/tắt agent mà không cần sửa `kspaces.toml`
-  (lưu ở `.kspaces/agent_overrides.json`).
-
-![Connections](docs/ui-connections.png)
-
-> **Về "SaaS chuẩn":** Kiro Spaces chạy trên máy của bạn và dùng *gói thuê bao cá nhân*
-> qua CLI chính chủ. Một dịch vụ SaaS nhiều người dùng chạy trên server không thể dùng
-> gói thuê bao cá nhân (điều khoản của Anthropic, OpenAI, Google không cho phép chia sẻ
-> hay host chúng); bản SaaS phải dùng API key (của từng người dùng hoặc của tổ chức).
-
-## Space
-
-```toml
-# spaces/rust-reviewer/space.toml
-[space]
-title = "ECC Rust Reviewer"
-emoji = "🦀"
-sdk = "ecc"
-tags = ["ecc", "review", "rust"]
-
-[agent]                 # tùy chọn: đăng ký làm agent
-kind = "persona"
-persona = "rust-reviewer"
-backend = "sentie"
-capabilities = ["review", "rust"]
-
-# [app]                 # tùy chọn: tiến trình dài hạn (Gradio, Streamlit, FastAPI…)
-# command = "python3"
-# args = ["app.py"]
-# port = 7871           # truyền vào app qua biến PORT, proxy tại /spaces/<id>/app/
-```
-
-## Bảo mật
-
-- Mặc định bind `127.0.0.1`. Khi mở ra ngoài, đặt `server.api_token_env` để yêu cầu `Authorization: Bearer` cho `/api` và `/mcp`.
-- `harness.allow_shell = false` tắt các tool chạy lệnh (`harness_debug`, git).
-- Webhook Teams được xác thực HMAC-SHA256 (so sánh constant-time).
-- Các endpoint của Connections (chạy lệnh đăng nhập, lưu key, bật/tắt agent) bị từ chối
-  khi server nghe ngoài `127.0.0.1` mà chưa đặt `server.api_token_env`.
-
-## Kiểm thử
-
-```bash
-cargo test
-```
-
-68 test (58 unit + 10 integration): mock llama-server cho Sentie, mock Microsoft Graph Copilot, `kiro-cli` giả lập, chạy binary `kspaces mcp` thật qua stdio, MCP qua HTTP, webhook Teams có chữ ký, proxy Space app, vòng tác giả ↔ reviewer, duyệt kế hoạch / từng bước / chạy lại với góp ý / huỷ qua REST, và lưu API key không lộ ra API.
-
-## Giấy phép
-
-MIT. Thư mục `assets/ecc/` chứa một phần ECC (© Affaan Mustafa, MIT — xem `assets/ecc/LICENSE`, commit gốc trong `assets/ecc/UPSTREAM_COMMIT`).
+[MIT](LICENSE) for original project code. The bundled [ECC](https://github.com/affaan-m/ECC) material retains its [own MIT notice](assets/ecc/LICENSE) and [upstream revision](assets/ecc/UPSTREAM_COMMIT). No model weights or service subscriptions are included. This project is independent of the vendors whose tools it supports.

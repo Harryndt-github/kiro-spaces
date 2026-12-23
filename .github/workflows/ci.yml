@@ -1,0 +1,55 @@
+name: CI
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - run: cargo test --locked --all-targets
+      - run: cargo test --locked --doc
+      - run: cargo build --locked
+      - run: cargo clippy --locked --all-targets
+      - name: Compare local process agents
+        run: python3 benchmarks/compare.py
+      - name: Exercise the web demo
+        run: |
+          sed -n '/^<script>$/,/^<\/script>$/p' src/web/demo.html | sed '1d;$d' | node --check
+          python3 demo/smoke.py
+
+  release:
+    needs: test
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'Harryndt-github/kiro-spaces' &&
+      startsWith(github.event.head_commit.message, 'Release Kiro Spaces v0.1.0 ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the tested v0.1.0 source and benchmark
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create v0.1.0 benchmarks/baseline.csv \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Kiro Spaces v0.1.0' --notes-file CHANGELOG.md

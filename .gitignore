@@ -3,3 +3,10 @@
 /.kspaces
 /models/*.gguf
 /vendor/
+.env
+.env.*
+!.env.example
+**/.kspaces/
+__pycache__/
+*.py[cod]
+.DS_Store
