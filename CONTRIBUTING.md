@@ -1,4 +1,4 @@
-# Contributing to Kiro Spaces
+# Contributing to OrchestraAI
 
 Start with a case you can reproduce. A small routing failure with the expected agent and actual plan is especially useful.
 

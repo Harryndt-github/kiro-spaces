@@ -34,7 +34,8 @@ def main():
             else:
                 raise TimeoutError("Hub startup timed out")
             with urlopen(base + "/demo", timeout=3) as response:
-                assert b"Execution trace" in response.read()
+                page = response.read()
+                assert b"Execution trace" in page and b"OrchestraAI" in page
             with urlopen(base + "/mark.png", timeout=3) as response:
                 assert response.read(8) == b"\x89PNG\r\n\x1a\n"
             for ids, task in [

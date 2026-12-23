@@ -244,7 +244,7 @@ pub async fn open_terminal(command: &[String]) -> Result<String> {
     if cfg!(windows) {
         // new console window that stays open after the command
         let mut c = tokio::process::Command::new("cmd");
-        c.args(["/C", "start", "Kiro Spaces sign-in", "cmd", "/K"]).args(command);
+        c.args(["/C", "start", "OrchestraAI sign-in", "cmd", "/K"]).args(command);
         c.spawn().context("opening a Command Prompt window")?;
         return Ok(format!("Opened a Command Prompt running `{}`", command.join(" ")));
     }

@@ -14,6 +14,9 @@ use super::{error, result, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PA
 #[async_trait]
 pub trait McpHost: Send + Sync {
     fn server_name(&self) -> String;
+    fn server_title(&self) -> String {
+        self.server_name()
+    }
     fn instructions(&self) -> String;
     async fn tool_defs(&self) -> Vec<Value>;
     /// Returns a JSON value; strings are sent as-is, other values pretty-printed.
@@ -84,7 +87,7 @@ impl McpServer {
                         "prompts": {"listChanged": false},
                         "resources": {"listChanged": false, "subscribe": false}
                     },
-                    "serverInfo": {"name": self.host.server_name(), "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": self.host.server_name(), "title": self.host.server_title(), "version": env!("CARGO_PKG_VERSION")},
                     "instructions": self.host.instructions()
                 }))
             }

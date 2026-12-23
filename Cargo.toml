@@ -1,8 +1,8 @@
 [package]
 name = "kiro-spaces"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
-description = "Kiro Spaces — a Hugging Face Spaces-style agent hub for Kiro: one console for Kiro, Microsoft Teams Copilot and MCP agents, orchestrated by a local GGUF model (Sentie 1.0 3B) with an ECC-style harness for review, agent development and debugging."
+description = "OrchestraAI — a Hugging Face Spaces-style agent hub for Kiro: one console for Kiro, Microsoft Teams Copilot and MCP agents, orchestrated by a local GGUF model (Sentie 1.0 3B) with an ECC-style harness for review, agent development and debugging."
 license = "MIT"
 default-run = "kspaces"
 

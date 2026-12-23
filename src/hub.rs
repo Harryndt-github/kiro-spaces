@@ -507,7 +507,7 @@ impl Hub {
             ("Planner", r.plan.as_ref().map(|p| p.planner.clone()).unwrap_or_default()),
             ("Agents", r.steps.values().map(|s| s.agent.clone()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")),
         ];
-        let title = format!("Kiro Spaces · {}", r.task.chars().take(80).collect::<String>());
+        let title = format!("OrchestraAI · {}", r.task.chars().take(80).collect::<String>());
         if let Err(e) = self.teams_notify_card(&title, r.answer.as_deref().unwrap_or(""), &facts).await {
             tracing::warn!("Teams notify failed: {e:#}");
         }
@@ -883,7 +883,7 @@ impl Hub {
                 json!({"scores": r.scores, "markdown": r.to_markdown()})
             }
             "teams_notify" => {
-                self.teams_notify_card(&s("title").unwrap_or_else(|| "Kiro Spaces".into()), &s("text").unwrap_or_default(), &[]).await?;
+                self.teams_notify_card(&s("title").unwrap_or_else(|| "OrchestraAI".into()), &s("text").unwrap_or_default(), &[]).await?;
                 json!({"posted": true})
             }
             other => bail!("unknown tool '{other}'"),
@@ -899,8 +899,11 @@ impl McpHost for HubMcp {
     fn server_name(&self) -> String {
         "kiro-spaces".into()
     }
+    fn server_title(&self) -> String {
+        "OrchestraAI".into()
+    }
     fn instructions(&self) -> String {
-        "Kiro Spaces: one hub for Kiro, Microsoft 365 Copilot (Teams), MCP agents and local LLMs. \
+        "OrchestraAI: one hub for Kiro, Microsoft 365 Copilot (Teams), MCP agents and local LLMs. \
          Use plan_task/orchestrate to split work across agents (planned by the local Sentie 1.0 3B GGUF model), \
          agent_invoke to ask one agent, harness_review before finishing code changes, harness_debug when a build fails, \
          and ecc_catalog/ecc_get for ECC agent/skill guidance."

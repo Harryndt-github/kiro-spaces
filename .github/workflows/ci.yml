@@ -33,7 +33,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'Harryndt-github/kiro-spaces' &&
-      startsWith(github.event.head_commit.message, 'Release Kiro Spaces v0.1.0 ')
+      startsWith(github.event.head_commit.message, 'Release OrchestraAI v0.1.1 ')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -42,14 +42,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Publish the tested v0.1.0 source and benchmark
+      - name: Publish the tested v0.1.1 source and benchmark
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view v0.1.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.0 benchmarks/baseline.csv \
+          gh release create v0.1.1 benchmarks/baseline.csv \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Kiro Spaces v0.1.0' --notes-file CHANGELOG.md
+            --title 'OrchestraAI v0.1.1' --notes-file CHANGELOG.md

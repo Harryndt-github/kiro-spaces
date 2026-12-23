@@ -1,4 +1,6 @@
-# Kiro Spaces
+# OrchestraAI
+
+Tên lệnh `kspaces`, đường dẫn GitHub và khóa MCP `kiro-spaces` được giữ nguyên. Một số ảnh minh họa được chụp trước khi đổi tên.
 
 [English guide](README.md) · [Kiến trúc](docs/architecture.md) · [Benchmark](benchmarks/README.md)
 
@@ -16,7 +18,7 @@ Mở http://127.0.0.1:7860/demo rồi chọn **Run locally**. Thử đổi tổn
 Phần dưới hướng dẫn cấu hình đầy đủ. Hãy đọc [hướng dẫn bảo mật](SECURITY.md) trước khi bật kết nối bên ngoài.
 
 
-**Kiro Spaces** là một ứng dụng/tính năng viết bằng **Rust**, hoạt động như *Hugging Face Spaces cho AI Agent* và tích hợp trực tiếp vào **Kiro** qua MCP.
+**OrchestraAI** là một ứng dụng/tính năng viết bằng **Rust**, hoạt động như *Hugging Face Spaces cho AI Agent* và tích hợp trực tiếp vào **Kiro** qua MCP.
 
 | Yêu cầu | Cách đáp ứng |
 |---|---|
@@ -98,7 +100,7 @@ irm https://claude.ai/install.ps1 | iex      # Claude Code (bản native claude.
 npm install -g @openai/codex                 # Codex (cần Node.js)
 ```
 
-Trên Windows, `claude`/`codex` cài qua npm là file `.cmd`; Kiro Spaces tự tìm theo
+Trên Windows, `claude`/`codex` cài qua npm là file `.cmd`; OrchestraAI tự tìm theo
 `PATHEXT`. File `.cmd` không nhận xuống dòng trong tham số, nên prompt truyền qua
 tham số (`{system}`, `{prompt}`) được nối thành một dòng: nên dùng bản `claude.exe`
 native ở trên. Nút "Open in Terminal" mở một cửa sổ Command Prompt.
@@ -288,7 +290,7 @@ Tab **Connections** liệt kê mọi nhà cung cấp, trạng thái kết nối 
 
 ![Connections](docs/ui-connections.png)
 
-> **Về "SaaS chuẩn":** Kiro Spaces chạy trên máy của bạn và dùng *gói thuê bao cá nhân*
+> **Về "SaaS chuẩn":** OrchestraAI chạy trên máy của bạn và dùng *gói thuê bao cá nhân*
 > qua CLI chính chủ. Một dịch vụ SaaS nhiều người dùng chạy trên server không thể dùng
 > gói thuê bao cá nhân (điều khoản của Anthropic, OpenAI, Google không cho phép chia sẻ
 > hay host chúng); bản SaaS phải dùng API key (của từng người dùng hoặc của tổ chức).

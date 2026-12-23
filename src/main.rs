@@ -11,7 +11,7 @@ use kiro_spaces::hub::{DebugParams, Hub, HubMcp, ReviewParams};
 use kiro_spaces::mcp::server::McpServer;
 
 #[derive(Parser)]
-#[command(name = "kspaces", version, about = "Kiro Spaces — agent hub for Kiro, Teams Copilot and MCP agents, orchestrated by Sentie 1.0 3B, with the ECC harness")]
+#[command(name = "kspaces", version, about = "OrchestraAI — agent hub for Kiro, Teams Copilot and MCP agents, orchestrated by Sentie 1.0 3B, with the ECC harness")]
 struct Cli {
     /// Path to kspaces.toml (default: ./kspaces.toml if present)
     #[arg(long, short, global = true, env = "KSPACES_CONFIG")]
@@ -220,7 +220,7 @@ async fn dispatch(cmd: Cmd, hub: Arc<Hub>) -> Result<()> {
             hub.autostart_spaces().await;
             let app = kiro_spaces::web::router(hub.clone());
             let listener = tokio::net::TcpListener::bind(&bind).await?;
-            eprintln!("Kiro Spaces console: http://{bind}   MCP: http://{bind}/mcp");
+            eprintln!("OrchestraAI console: http://{bind}   MCP: http://{bind}/mcp");
             axum::serve(listener, app)
                 .with_graceful_shutdown(async {
                     let _ = tokio::signal::ctrl_c().await;

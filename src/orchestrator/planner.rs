@@ -207,7 +207,7 @@ pub fn plan_schema(agent_ids: &[String], max_subtasks: usize) -> Value {
 
 pub fn system_prompt(agents: &[AgentInfo], max_subtasks: usize) -> String {
     let mut s = String::from(
-        "You are Sentie, the orchestrator of Kiro Spaces. You split a user's task into the \
+        "You are Sentie, the orchestrator of OrchestraAI. You split a user's task into the \
          smallest set of subtasks (at most MAX) and assign each to exactly one agent from the \
          catalog below. Rules:\n\
          - Prefer one subtask when one agent can do everything.\n\

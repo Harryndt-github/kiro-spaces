@@ -911,7 +911,7 @@ pub async fn synthesize(record: &SharedTask, sentie: Option<&SentieRuntime>, fal
                 "Original task:\n{task}\n\nResults from the agents:\n\n{}\n\nWrite the final answer for the user: merge the results, keep concrete details (code, file names, decisions), and list any step that failed.",
                 clip(&concat, 12000)
             );
-            match rt.chat(Some("You are Sentie, the Kiro Spaces orchestrator. Be concise and factual."), &prompt).await {
+            match rt.chat(Some("You are Sentie, the OrchestraAI orchestrator. Be concise and factual."), &prompt).await {
                 Ok(a) => (a, "sentie".to_string()),
                 Err(e) => match synth_with_agent(&fallback, &prompt).await {
                     Some(r) => r,

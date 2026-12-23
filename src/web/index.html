@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kiro Spaces</title>
+<title>OrchestraAI</title>
 <link rel="icon" href="/mark.png">
 <style>
 :root{--bg:#0b0d12;--panel:#12151d;--panel2:#181c26;--line:#252a37;--text:#e6e8ee;--muted:#8a91a3;--accent:#8b5cf6;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--info:#38bdf8}
@@ -53,7 +53,7 @@ input.fb{flex:1;min-width:160px;padding:5px 8px}details summary{cursor:pointer;m
 </head>
 <body>
 <header>
-  <h1><img src="/mark.png" width="30" height="30" alt="" style="vertical-align:middle;border-radius:8px;margin-right:6px"> Kiro <span>Spaces</span></h1>
+  <h1><img src="/mark.png" width="30" height="30" alt="" style="vertical-align:middle;border-radius:8px;margin-right:6px"> Orchestra<span>AI</span></h1>
   <nav id="nav">
     <button data-t="spaces" class="on">Spaces</button>
     <button data-t="orchestrate">Orchestrate</button>
@@ -357,7 +357,7 @@ function renderConns(){
     const ls=c.login_session;
     const keyRow=c.auth==='api_key'?`<div class="row" style="margin:6px 0 0"><input type="password" id="key-${esc(c.id)}" class="wide" placeholder="${c.key_source?'key saved · paste to replace':'paste '+esc(c.key_name||'API key')}" autocomplete="off">
         <button class="b" onclick="saveKey(${A(c.id)})">Save</button>${c.key_source==='saved'?`<button class="b" onclick="delKey(${A(c.id)})">Remove</button>`:''}</div>
-        <div class="muted" style="font-size:12px">${c.key_source==='saved'?'Key saved in Kiro Spaces':c.key_source==='env'?`Using ${esc(c.key_name)} from the environment`:'No key yet'} · API calls are billed by the provider, not your chat subscription.</div>`:'';
+        <div class="muted" style="font-size:12px">${c.key_source==='saved'?'Key saved in OrchestraAI':c.key_source==='env'?`Using ${esc(c.key_name)} from the environment`:'No key yet'} · API calls are billed by the provider, not your chat subscription.</div>`:'';
     const loginRow=c.login?`<div class="row" style="margin:6px 0 0"><button class="b ${state==='down'?'p':''}" onclick="signIn(${A(c.id)},false)">${state==='up'?'Sign in again':'Sign in'}</button>
         ${!c.login.terminal?`<button class="b" onclick="signIn(${A(c.id)},true)" title="Open a terminal window on this computer">Open in Terminal</button>`:''}
         <code class="muted" style="font-size:11px">${esc(c.login.command.join(' '))}</code></div>`:'';

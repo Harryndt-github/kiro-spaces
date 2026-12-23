@@ -1,4 +1,4 @@
-//! # Kiro Spaces
+//! # OrchestraAI
 //!
 //! A Hugging Face Spaces–style hub for AI agents that plugs into Kiro:
 //!

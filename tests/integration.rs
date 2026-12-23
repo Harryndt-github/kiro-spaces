@@ -248,6 +248,7 @@ async fn mcp_stdio_binary_and_mcp_agent() {
     .await
     .unwrap();
     assert_eq!(client.server_info["serverInfo"]["name"], "kiro-spaces");
+    assert_eq!(client.server_info["serverInfo"]["title"], "OrchestraAI");
     let tools: Vec<String> = client.list_tools().await.unwrap().into_iter().map(|t| t.name).collect();
     for t in ["agents_list", "orchestrate", "plan_task", "harness_review", "harness_debug", "ecc_catalog", "teams_notify"] {
         assert!(tools.contains(&t.to_string()), "{t} missing");
@@ -306,7 +307,7 @@ async fn http_server_mcp_teams_and_space_proxy() {
     let st: Value = http.get(format!("{base}/api/status")).send().await.unwrap().json().await.unwrap();
     assert_eq!(st["orchestrator"]["reachable"], true);
     assert!(st["agents"].as_u64().unwrap() >= 6);
-    assert!(http.get(&base).send().await.unwrap().text().await.unwrap().contains("Kiro Spaces"));
+    assert!(http.get(&base).send().await.unwrap().text().await.unwrap().contains("OrchestraAI"));
 
     // space agent invoke through REST
     let r: Value = http.post(format!("{base}/api/agents/shouter/invoke")).json(&json!({"prompt": "hi"})).send().await.unwrap().json().await.unwrap();

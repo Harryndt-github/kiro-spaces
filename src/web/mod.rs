@@ -402,7 +402,7 @@ struct NotifyBody {
 }
 
 async fn teams_notify(State(st): State<AppState>, Json(b): Json<NotifyBody>) -> ApiResult<Value> {
-    st.hub.teams_notify_card(b.title.as_deref().unwrap_or("Kiro Spaces"), &b.text, &[]).await?;
+    st.hub.teams_notify_card(b.title.as_deref().unwrap_or("OrchestraAI"), &b.text, &[]).await?;
     Ok(Json(json!({"posted": true})))
 }
 
@@ -458,7 +458,7 @@ async fn teams_outgoing(State(st): State<AppState>, headers: HeaderMap, body: By
     let text = teams::activity_text(&activity);
     if text.is_empty() || text.eq_ignore_ascii_case("help") {
         return Json(teams::reply(
-            "Kiro Spaces hub — mention me with a task, e.g. *review the auth module and summarize risks for the team*. \
+            "OrchestraAI hub — mention me with a task, e.g. *review the auth module and summarize risks for the team*. \
              Commands: `agents`, `status <task-id>`.",
         ))
         .into_response();
@@ -479,7 +479,7 @@ async fn teams_outgoing(State(st): State<AppState>, headers: HeaderMap, body: By
     let rec = st.hub.submit(&text, &format!("teams:{from}"), None, false, notify).await;
     let id = rec.read().await.id;
     let follow = if notify { "I'll post the result in this channel." } else { "Reply `status <id>` to check progress." };
-    Json(teams::reply(&format!("🛰️ Task `{id}` accepted from {from}. {follow}"))).into_response()
+    Json(teams::reply(&format!("OrchestraAI · Task `{id}` accepted from {from}. {follow}"))).into_response()
 }
 
 // ----- Space app reverse proxy -----

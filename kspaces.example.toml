@@ -1,4 +1,4 @@
-# Kiro Spaces configuration. Every key is optional; relative paths resolve
+# OrchestraAI configuration. Every key is optional; relative paths resolve
 # against this file's folder.
 
 [server]
@@ -168,7 +168,7 @@ kind = "process"
 name = "Gemini (Antigravity CLI)"
 emoji = "🪐"
 command = "agy"
-# --print-timeout stops agy before Kiro Spaces' own timeout if it ever hangs
+# --print-timeout stops agy before OrchestraAI' own timeout if it ever hangs
 # without a terminal. Add "--project", "<id>" to pick its project explicitly.
 args = ["-p", "{prompt}", "--output-format", "text", "--print-timeout", "540s"]
 quota_command = ["agy", "usage"]        # "Provider quota" button / `kspaces usage --quota`

@@ -117,7 +117,7 @@ impl McpClient {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "kiro-spaces", "version": env!("CARGO_PKG_VERSION")}
+                    "clientInfo": {"name": "kiro-spaces", "title": "OrchestraAI", "version": env!("CARGO_PKG_VERSION")}
                 }),
             )
             .await?;

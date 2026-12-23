@@ -1,4 +1,4 @@
-# How a request moves through Kiro Spaces
+# How a request moves through OrchestraAI
 
 The CLI, web API and MCP tools share a [Hub](../src/hub.rs). The Hub builds an agent registry from configuration, built-ins, Space manifests and optional ECC personas. Provider calls pass through the usage tracker.
 

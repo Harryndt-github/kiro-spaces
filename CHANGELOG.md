@@ -1,4 +1,12 @@
-# Kiro Spaces v0.1.0
+# OrchestraAI v0.1.1
+
+The console, guided demo, CLI help, MCP display title and Teams messages now use **OrchestraAI**. The new circular mark represents the handoff between agents.
+
+Existing installations keep the same command (`kspaces`), config file (`kspaces.toml`), MCP key (`kiro-spaces`) and repository URL. No migration is required. The attached baseline is the original v0.1.0 offline comparison.
+
+---
+
+## Kiro Spaces v0.1.0
 
 First developer preview. Run a local task through one process or a pair of workers and inspect the results in a browser.
 

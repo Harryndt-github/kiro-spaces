@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/mark.png" width="100" height="100" alt="Kiro Spaces branching K symbol"></p>
+<p align="center"><img src="docs/mark.png" width="100" height="100" alt="OrchestraAI logo"></p>
 
-# Kiro Spaces
+# OrchestraAI
 
 **Run a task across agents, inspect each handoff and see what the extra steps cost.**
 
@@ -8,7 +8,9 @@
 [![License MIT](https://img.shields.io/badge/License-MIT-37d5ad)](LICENSE)
 [Tiếng Việt](README.vi.md) · [Architecture](docs/architecture.md) · [Benchmark](benchmarks/README.md) · [Contribute](CONTRIBUTING.md)
 
-Kiro Spaces is an independent Rust project for developers comparing single-agent and multi-agent workflows. Start a local hub, connect a process, model API or MCP server, then inspect the plan before work begins. You can edit a step, send it back for review and rerun dependent steps.
+OrchestraAI is an independent Rust project for developers comparing single-agent and multi-agent workflows. Start a local hub, connect a process, model API or MCP server, then inspect the plan before work begins. You can edit a step, send it back for review and rerun dependent steps.
+
+The CLI remains `kspaces`. The existing `kiro-spaces` repository path and MCP configuration key continue to work.
 
 ## Try the one-cent demo
 
