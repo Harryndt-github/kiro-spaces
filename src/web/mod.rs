@@ -87,7 +87,19 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/teams/notify", post(teams_notify))
         .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
-    Router::new()
+    // Only expose the guided demo with the bundled fixture profile. In
+    // particular, never offer a demo run against a user's fallback planner.
+    let demo = state.hub.cfg.source.as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|s| s == include_str!("../../demo/local.toml"));
+    let mut public = Router::new();
+    if demo {
+        public = public.route("/demo", get(|| async { Html(include_str!("demo.html")) }));
+    }
+    public
+        .route("/mark.png", get(|| async {
+            ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../../docs/mark.png").as_slice())
+        }))
         .route("/", get(|| async { Html(INDEX_HTML) }))
         .route("/healthz", get(|| async { "ok" }))
         .route("/integrations/teams/outgoing", post(teams_outgoing))

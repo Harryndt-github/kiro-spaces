@@ -23,3 +23,7 @@ jobs:
       - run: cargo clippy --locked --all-targets
       - name: Compare local process agents
         run: python3 benchmarks/compare.py
+      - name: Exercise the web demo
+        run: |
+          sed -n '/^<script>$/,/^<\/script>$/p' src/web/demo.html | sed '1d;$d' | node --check
+          python3 demo/smoke.py
