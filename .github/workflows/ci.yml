@@ -21,3 +21,5 @@ jobs:
       - run: cargo test --locked --doc
       - run: cargo build --locked
       - run: cargo clippy --locked --all-targets
+      - name: Compare local process agents
+        run: python3 benchmarks/compare.py
