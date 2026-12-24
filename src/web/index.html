@@ -57,6 +57,7 @@ input.fb{flex:1;min-width:160px;padding:5px 8px}details summary{cursor:pointer;m
   <nav id="nav">
     <button data-t="spaces" class="on">Spaces</button>
     <button data-t="orchestrate">Orchestrate</button>
+    <button data-t="autopilot">Autopilot</button>
     <button data-t="connections">Connections</button>
     <button data-t="agents">Agents</button>
     <button data-t="usage">Usage</button>
@@ -108,6 +109,22 @@ input.fb{flex:1;min-width:160px;padding:5px 8px}details summary{cursor:pointer;m
       <div class="panel" style="padding:0"><table id="taskTable"></table></div>
     </div>
     <div id="taskView"><div class="panel muted">Describe a task and press <b>Plan</b>. You can edit the plan, choose who reviews whom, then run it, pause it, add notes for the agents, and re-run any step with feedback.</div></div>
+  </div>
+</section>
+
+<section id="autopilot">
+  <div class="orch">
+    <div>
+      <div class="panel"><h2>🪂 Autopilot</h2>
+        <p class="muted" style="font-size:12px;margin-top:0">An agent operates a real browser for you: it reads the page, clicks and types like a person. Use it for web apps without an API. It asks before passwords, payments, deletes and sends.</p>
+        <textarea id="apTask" placeholder="e.g. Open our CRM, find the 5 newest leads and list their company and email"></textarea>
+        <div class="row" style="margin-top:8px"><input id="apUrl" class="wide" placeholder="start page (optional) https://…"></div>
+        <div class="row"><select id="apBrain" title="Agent that decides each action"></select><input id="apSteps" type="number" min="1" max="200" placeholder="max steps" style="width:110px"><button class="b p" onclick="apStart()">Start</button></div>
+        <div id="apInfo" class="muted" style="font-size:12px;overflow-wrap:anywhere"></div></div>
+      <div class="panel"><h2>Recipes <span class="muted" style="font-weight:400;font-size:12px">· automations you call like an API</span></h2><div id="apRecipes" class="muted">—</div></div>
+      <div class="panel" style="padding:0"><table id="apRuns"></table></div>
+    </div>
+    <div id="apView"><div class="panel muted">Start a task to watch the agent work. You can pause it, take over in the browser window, answer its questions, approve risky steps, or give it new instructions at any time.</div></div>
   </div>
 </section>
 
@@ -181,7 +198,7 @@ let AGENTS=[],SPACES=[];
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#nav button').forEach(x=>x.classList.toggle('on',x===b));
   document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.t));
-  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks(); if(b.dataset.t==='usage') loadUsage(); if(b.dataset.t==='connections') loadConns();
+  if(b.dataset.t==='ecc') loadEcc(); if(b.dataset.t==='integrate') loadStatus(true); if(b.dataset.t==='orchestrate') loadTasks(); if(b.dataset.t==='usage') loadUsage(); if(b.dataset.t==='connections') loadConns(); if(b.dataset.t==='autopilot') loadAutopilot();
 });
 
 async function loadStatus(detail){
@@ -345,6 +362,69 @@ async function addStep(){const text=$('#nsText').value.trim();if(!text)return;
 async function sendNote(){const text=$('#noteText').value.trim();if(!text)return;const step=$('#noteTo').value||null;$('#noteText').value='';await ctl({action:'message',text,step})}
 async function loadTasks(){const ts=await api('/api/tasks');
   $('#taskTable').innerHTML='<tr><th>Recent tasks</th><th></th></tr>'+ts.slice(0,20).map(t=>`<tr style="cursor:pointer${t.id===CUR?';background:var(--panel2)':''}" onclick="openTask(${A(t.id)})"><td>${esc(t.task).slice(0,70)}<div class="muted" style="font-size:12px">${new Date(t.created_at).toLocaleTimeString()} · ${esc(t.source)}</div></td><td class="st-${t.status==='done'?'done':t.status==='failed'||t.status==='cancelled'?'failed':'running'}" style="white-space:nowrap">${esc(t.status.replace('_',' '))}</td></tr>`).join('')}
+
+// ---------- Autopilot ----------
+let AP=null,APR=null,AP_POLL=null,AP_SHOT=0,AP_INFO=null;
+const AP_DONE=['done','failed','stopped'];
+const AP_ST={starting:'Starting the browser…',running:'Working',paused:'Paused — you can use the browser yourself',awaiting_approval:'Waiting for your OK',awaiting_input:'The agent has a question',done:'Done',failed:'Failed',stopped:'Stopped'};
+async function loadAutopilot(){
+  try{AP_INFO=await api('/api/autopilot')}catch(e){$('#apInfo').textContent=e.message;return}
+  const s=AP_INFO.status;
+  $('#apInfo').innerHTML=`Browser: ${s.chrome?esc(s.chrome):'<b class="h-down">not found — install Google Chrome</b>'} · ${s.attached?'your Chrome':s.headless?'hidden window':'visible window'}${s.allowed_domains.length?` · only ${esc(s.allowed_domains.join(', '))}`:''}${s.approve_sensitive?' · asks before risky actions':''}`;
+  const cur=$('#apBrain').value;
+  $('#apBrain').innerHTML=`<option value="">brain: ${esc(AP_INFO.default_brain||'(none)')} (default)</option>`+AGENTS.filter(a=>a.id!=='sentie').map(a=>`<option value="${esc(a.id)}">${esc(a.emoji)} ${esc(a.id)}</option>`).join('');
+  $('#apBrain').value=cur;
+  $('#apRuns').innerHTML='<tr><th>Runs</th><th></th></tr>'+AP_INFO.runs.slice(0,20).map(r=>`<tr style="cursor:pointer${r.id===AP?';background:var(--panel2)':''}" onclick="apOpen(${A(r.id)})"><td>${esc(r.recipe?`⚙ ${r.recipe}: `:'')}${esc(r.task).slice(0,70)}<div class="muted" style="font-size:12px">${new Date(r.created_at).toLocaleTimeString()} · ${esc(r.brain)} · ${r.steps} steps</div></td><td class="st-${r.status==='done'?'done':['failed','stopped'].includes(r.status)?'failed':r.status.startsWith('awaiting')?'waiting':'running'}" style="white-space:nowrap">${esc(r.status.replace('_',' '))}</td></tr>`).join('');
+  loadRecipes();
+}
+async function loadRecipes(){let rs;try{rs=await api('/api/autopilot/recipes')}catch(e){return}
+  $('#apRecipes').classList.toggle('muted',!rs.length);
+  $('#apRecipes').innerHTML=rs.length?rs.map(r=>`<div class="step" style="margin-bottom:8px"><div class="hd"><b>${esc(r.name)}</b><span class="tag">${esc(r.source)}</span>${r.source==='saved'?`<button class="b" style="margin-left:auto;padding:2px 8px" onclick="delRecipe(${A(r.name)})">✕</button>`:''}</div>
+    <div class="muted" style="font-size:12px">${esc(r.description||r.task)}</div>
+    <div class="row" style="margin:6px 0 0">${r.params.map(p=>`<input data-rp="${esc(r.name)}" data-k="${esc(p)}" placeholder="${esc(p)}" style="width:120px">`).join('')}<button class="b" onclick="runRecipe(${A(r.name)})">Run</button></div>
+    <code class="muted" style="font-size:11px">POST /api/autopilot/recipes/${esc(r.name)}/run</code></div>`).join(''):'No recipes yet. Finish a run, then “Save as recipe”.'}
+async function apStart(){const task=$('#apTask').value.trim();if(!task)return;
+  try{const r=await api('/api/autopilot/runs',{method:'POST',body:{task,start_url:$('#apUrl').value.trim()||null,brain:$('#apBrain').value||null,max_steps:+$('#apSteps').value||null}});apOpen(r.id)}catch(e){alert(e.message)}}
+async function runRecipe(name){const params={};document.querySelectorAll(`[data-rp="${CSS.escape(name)}"]`).forEach(i=>params[i.dataset.k]=i.value);
+  try{const r=await api(`/api/autopilot/recipes/${encodeURIComponent(name)}/run`,{method:'POST',body:{params,wait:false}});apOpen(r.run_id)}catch(e){alert(e.message)}}
+async function delRecipe(name){if(!confirm(`Delete recipe ${name}?`))return;try{await api(`/api/autopilot/recipes/${encodeURIComponent(name)}`,{method:'DELETE'});loadRecipes()}catch(e){alert(e.message)}}
+function apOpen(id){if(AP!==id){AP_SHOT=0}AP=id;apRefresh()}
+async function apShot(n){ // fetch with the token header, show as a blob
+  const h={};if(TOKEN)h.Authorization='Bearer '+TOKEN;
+  const r=await fetch(`/api/autopilot/runs/${AP}/shot/${n}`,{headers:h});if(!r.ok)return;
+  const img=$('#apImg');if(!img)return;const old=img.src;img.src=URL.createObjectURL(await r.blob());if(old.startsWith('blob:'))URL.revokeObjectURL(old)}
+async function apRefresh(){clearTimeout(AP_POLL);if(!AP)return;
+  try{APR=await api('/api/autopilot/runs/'+AP)}catch(e){$('#apView').innerHTML=`<div class="panel">${esc(e.message)}</div>`;return}
+  const ae=document.activeElement,typing=ae&&$('#apView').contains(ae)&&['INPUT','TEXTAREA'].includes(ae.tagName)&&ae.value;
+  if(!typing)apRender();
+  if(APR.shots&&APR.shots!==AP_SHOT){AP_SHOT=APR.shots;apShot(APR.shots)}
+  if(!AP_DONE.includes(APR.status))AP_POLL=setTimeout(apRefresh,900);else loadAutopilot();
+}
+async function apCtl(body){try{APR=await api(`/api/autopilot/runs/${AP}/control`,{method:'POST',body});apRender();setTimeout(apRefresh,300)}catch(e){alert(e.message)}}
+function apRender(){const r=APR;if(!r)return;const fin=AP_DONE.includes(r.status);
+  const keep=$('#apNote')?.value||'';const img=$('#apImg')?.src||'';
+  const ctrls=fin?`<button class="b" onclick="saveAsRecipe()">Save as recipe</button><button class="b" onclick="$('#apTask').value=APR.task;$('#apUrl').value=APR.start_url||''">Run again</button>`:[
+    r.status==='paused'?`<button class="b p" onclick="apCtl({action:'resume'})">▶ Resume</button>`:`<button class="b" onclick="apCtl({action:'pause'})">⏸ Pause / take over</button>`,
+    `<button class="b" onclick="apCtl({action:'stop'})">■ Stop</button>`].join('');
+  const banner=r.status==='awaiting_approval'&&r.pending?`<div class="panel" style="border-color:var(--warn)"><b>⚠ The agent wants to ${esc(r.pending.reason)}</b><div class="muted" style="font-size:12px">${esc(r.pending.target)}</div>
+      <div class="row" style="margin:8px 0 0"><button class="b p" onclick="apCtl({action:'approve'})">Allow</button><input id="apDeny" class="wide" placeholder="or tell it why not / what to do instead"><button class="b" onclick="apCtl({action:'deny',note:$('#apDeny').value})">Don't allow</button></div></div>`
+    :r.status==='awaiting_input'?`<div class="panel" style="border-color:var(--info)"><b>❓ ${esc(r.question)}</b><div class="row" style="margin:8px 0 0"><input id="apAns" class="wide" placeholder="Your answer" onkeydown="if(event.key==='Enter')apCtl({action:'reply',text:this.value})"><button class="b p" onclick="apCtl({action:'reply',text:$('#apAns').value})">Answer</button></div></div>`:'';
+  const steps=r.steps.slice().reverse().map(s=>`<div class="msg ${s.ok?'':'k-review'}"><div class="mh"><b>${s.n}.</b> <code>${esc(s.action.action)}</code> <span class="muted">${new Date(s.ts).toLocaleTimeString()}</span>${s.shot?` <a href="#" onclick="apShot(${s.shot});return false" class="muted">view</a>`:''}</div>${s.thought?`<div class="muted" style="font-size:12px">${esc(s.thought)}</div>`:''}<div class="mb">${esc(s.result)}</div></div>`).join('')||'<div class="muted">No steps yet.</div>';
+  const data=r.data&&Object.keys(r.data).length?`<pre style="margin-top:8px">${esc(JSON.stringify(r.data,null,2))}</pre>`:'';
+  $('#apView').innerHTML=`
+    <div class="panel"><div class="row" style="margin:0"><h2 style="margin:0">${esc(AP_ST[r.status]||r.status)}</h2><span class="muted" style="font-size:12px">step ${r.steps.length}/${r.max_steps} · brain ${esc(r.brain)}</span><div class="row" style="margin:0 0 0 auto">${ctrls}</div></div>
+      <div class="muted" style="margin-top:6px">${esc(r.task)}</div>${r.error?`<div class="sev-HIGH" style="margin-top:6px">${esc(r.error)}</div>`:''}</div>
+    ${banner}
+    <div class="panel" style="padding:10px"><div class="muted" style="font-size:12px;margin-bottom:6px;overflow-wrap:anywhere">🌐 ${esc(r.title)} — ${esc(r.url)}</div><img id="apImg" src="${esc(img)}" alt="" style="width:100%;border-radius:8px;border:1px solid var(--line);min-height:120px;background:var(--panel2)"></div>
+    ${!fin?`<div class="row"><input id="apNote" class="wide" placeholder="Give the agent a new instruction (used from its next step)" value="${esc(keep)}" onkeydown="if(event.key==='Enter'&&this.value.trim()){apCtl({action:'instruct',text:this.value});this.value=''}"><button class="b" onclick="if($('#apNote').value.trim()){apCtl({action:'instruct',text:$('#apNote').value});$('#apNote').value=''}">Send</button></div>`:''}
+    <div class="two"><div class="panel"><h2>Steps</h2><div class="thread">${steps}</div></div>
+      <div class="panel"><h2>Result</h2><pre>${esc(r.answer||(fin?'(no answer)':'—'))}</pre>${data}</div></div>`;
+}
+async function saveAsRecipe(){const name=prompt('Recipe name (letters, digits, - and _):');if(!name)return;
+  let task=APR.task;const params=[];
+  const p=prompt('Optional: words in the task to turn into parameters, as word=param, comma separated (e.g. kettle=item)','');
+  if(p)for(const kv of p.split(',')){const [w,k]=kv.split('=').map(x=>x&&x.trim());if(w&&k&&task.includes(w)){task=task.split(w).join(`{${k}}`);params.push(k)}}
+  try{await api('/api/autopilot/recipes',{method:'POST',body:{name,task,params,start_url:APR.start_url,brain:APR.brain,description:APR.task}});loadRecipes()}catch(e){alert(e.message)}}
 
 // ---------- Connections ----------
 let CONNS=[],LOGIN_POLL={};

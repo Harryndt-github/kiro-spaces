@@ -128,6 +128,8 @@ pub struct Hub {
     pub logins: crate::connections::LoginManager,
     /// agent id → enabled, set from the Connections page (overrides the config).
     overrides: RwLock<BTreeMap<String, bool>>,
+    /// Agents that operate a browser (computer use).
+    pub autopilot: Arc<crate::autopilot::Autopilot>,
 }
 
 impl Hub {
@@ -144,10 +146,13 @@ impl Hub {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let registry = AgentRegistry::new();
+        let autopilot = crate::autopilot::Autopilot::new(cfg.autopilot.clone(), &data_dir, registry.clone());
         let hub = Arc::new(Self {
             sentie: Arc::new(SentieRuntime::new(cfg.orchestrator.clone(), model)),
             spaces: Arc::new(SpaceManager::new(spaces_dir)),
-            registry: AgentRegistry::new(),
+            registry,
+            autopilot,
             ecc: RwLock::new(Arc::new(ecc)),
             tasks: RwLock::new(Vec::new()),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
@@ -771,9 +776,75 @@ impl Hub {
     }
 
     pub async fn shutdown(&self) {
+        self.autopilot.shutdown().await;
         self.spaces.stop_all().await;
         self.registry.shutdown_all().await;
         self.sentie.stop().await;
+    }
+
+    // ---------- Autopilot ----------
+
+    /// The agent that drives a run: the one asked for, the recipe's, the
+    /// configured `autopilot.brain`, else the first usable fallback planner.
+    pub async fn autopilot_brain(&self, wanted: Option<&str>) -> Result<String> {
+        if let Some(b) = wanted.filter(|b| !b.trim().is_empty()).or(self.cfg.autopilot.brain.as_deref()) {
+            return Ok(b.trim().to_string());
+        }
+        let ids: Vec<String> = self.cfg.orchestrator.fallback_planner.as_deref().unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        let down = self.down_agents(&ids).await;
+        let out = self.usage.exhausted(&ids);
+        for id in &ids {
+            if self.registry.get(id).await.is_some() && !down.contains_key(id) && !out.contains_key(id) {
+                return Ok(id.clone());
+            }
+        }
+        bail!("no brain agent: set autopilot.brain (e.g. \"copilot-teams\", \"kiro\" or \"claude-cli\") or pass brain")
+    }
+
+    pub async fn autopilot_start(&self, opts: crate::autopilot::StartRun) -> Result<crate::autopilot::SharedRun> {
+        let brain = self.autopilot_brain(opts.brain.as_deref()).await?;
+        self.autopilot.start(opts, brain).await
+    }
+
+    /// Run a saved recipe with parameters.
+    pub async fn autopilot_recipe(&self, name: &str, params: &BTreeMap<String, String>, brain: Option<String>) -> Result<crate::autopilot::SharedRun> {
+        let r = self.autopilot.recipe(name).ok_or_else(|| anyhow!("unknown recipe '{name}'"))?;
+        let task = crate::autopilot::render_recipe(&r, params)?;
+        let opts = crate::autopilot::StartRun { task, brain: brain.or(r.brain.clone()), start_url: r.start_url.clone(), max_steps: r.max_steps, recipe: Some(r.name.clone()) };
+        self.autopilot_start(opts).await
+    }
+
+    /// Post a run's approval requests, questions and result to Teams.
+    pub fn autopilot_follow_in_teams(self: &Arc<Self>, run: crate::autopilot::SharedRun) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            use crate::autopilot::RunStatus;
+            let mut last = RunStatus::Starting;
+            loop {
+                let r = run.read().await.clone();
+                if r.status != last {
+                    last = r.status;
+                    let id = r.id;
+                    let msg = match r.status {
+                        RunStatus::AwaitingApproval => r.pending.as_ref().map(|p| format!("Autopilot wants to {} ({}). Reply `approve {id}` or `deny {id} <reason>`.", p.reason, p.target)),
+                        RunStatus::AwaitingInput => r.question.as_ref().map(|q| format!("Autopilot asks: {q}\n\nReply `answer {id} <text>`.")),
+                        RunStatus::Done => Some(format!("✅ {}\n\n{}", r.answer.clone().unwrap_or_default(), if r.data.as_object().is_some_and(|o| !o.is_empty()) { format!("```\n{}\n```", serde_json::to_string_pretty(&r.data).unwrap_or_default()) } else { String::new() })),
+                        RunStatus::Failed | RunStatus::Stopped => Some(format!("Autopilot {:?}: {}", r.status, r.error.clone().unwrap_or_default())),
+                        _ => None,
+                    };
+                    if let Some(m) = msg {
+                        let title = format!("Autopilot · {}", r.task.chars().take(70).collect::<String>());
+                        if let Err(e) = hub.teams_notify_card(&title, &m, &[("Run", id.to_string()), ("Brain", r.brain.clone()), ("Steps", r.steps.len().to_string())]).await {
+                            tracing::warn!("Teams notify failed: {e:#}");
+                        }
+                    }
+                }
+                if r.status.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+        });
     }
 
     // ---------- MCP tool surface ----------
@@ -793,6 +864,9 @@ impl Hub {
             json!({"name": "harness_review", "description": "ECC code review of a git diff: static checklist (secrets, injection, debug output, unwrap, TODOs, missing tests) plus an LLM pass with the ECC code-reviewer prompt. Verdict Approve/Warning/Block.", "inputSchema": obj(json!({"path": {"type": "string", "description": "repo path (default: hub workspace)"}, "base": {"type": "string", "description": "git ref to diff against (default: HEAD, i.e. uncommitted changes)"}, "diff": {"type": "string", "description": "review this diff text instead of running git"}, "llm": {"type": "boolean"}, "backend": {"type": "string", "description": "agent for the LLM pass (default ecc-code-reviewer)"}}), &[])}),
             json!({"name": "harness_debug", "description": "Run a build/test command, parse compiler/test diagnostics and get a minimal fix plan from the ECC build-error-resolver.", "inputSchema": obj(json!({"command": {"type": "string"}, "path": {"type": "string"}, "llm": {"type": "boolean"}, "backend": {"type": "string"}, "timeout_secs": {"type": "integer"}}), &["command"])}),
             json!({"name": "harness_eval", "description": "Evaluate agents on a TOML task suite (path or inline): pass rate, latency, consistency.", "inputSchema": obj(json!({"suite": {"type": "string"}, "agents": {"type": "array", "items": {"type": "string"}}}), &["suite", "agents"])}),
+            json!({"name": "autopilot_run", "description": "Autopilot: an agent operates a real web browser (clicks, types, navigates) to do a task in a web app that has no API, and returns the answer and extracted JSON. Risky actions wait for approval in the Kiro Spaces console.", "inputSchema": obj(json!({"task": {"type": "string"}, "start_url": {"type": "string"}, "brain": {"type": "string", "description": "agent that decides each action (default autopilot.brain)"}, "max_steps": {"type": "integer"}, "wait": {"type": "boolean", "description": "wait for the end (default true, up to 10 min)"}}), &["task"])}),
+            json!({"name": "autopilot_recipe", "description": "Run a saved Autopilot recipe (a browser automation used like an API) with parameters; returns its JSON data.", "inputSchema": obj(json!({"name": {"type": "string"}, "params": {"type": "object", "additionalProperties": {"type": "string"}}, "brain": {"type": "string"}}), &["name"])}),
+            json!({"name": "autopilot_recipes", "description": "List Autopilot recipes and their parameters.", "inputSchema": obj(json!({}), &[])}),
             json!({"name": "teams_notify", "description": "Post a message to the configured Microsoft Teams channel (incoming webhook).", "inputSchema": obj(json!({"title": {"type": "string"}, "text": {"type": "string"}}), &["text"])}),
         ]
     }
@@ -837,6 +911,35 @@ impl Hub {
                 let r = rec.read().await.clone();
                 json!({"task_id": r.id, "status": r.status, "plan": r.plan, "steps": r.steps, "answer": r.answer, "markdown": r.to_markdown()})
             }
+            "autopilot_run" => {
+                let opts = crate::autopilot::StartRun {
+                    task: s("task").ok_or_else(|| anyhow!("task is required"))?,
+                    brain: s("brain"),
+                    start_url: s("start_url"),
+                    max_steps: a.get("max_steps").and_then(Value::as_u64).map(|n| n as u32),
+                    recipe: None,
+                };
+                let run = self.autopilot_start(opts).await?;
+                if a.get("wait").and_then(Value::as_bool).unwrap_or(true) {
+                    let r = self.autopilot.wait(&run, Duration::from_secs(600)).await;
+                    json!({"run_id": r.id, "status": r.status, "answer": r.answer, "data": r.data, "error": r.error, "steps": r.steps.len(), "url": r.url})
+                } else {
+                    let r = run.read().await.clone();
+                    json!({"run_id": r.id, "status": r.status})
+                }
+            }
+            "autopilot_recipe" => {
+                let name = s("name").ok_or_else(|| anyhow!("name is required"))?;
+                let params: BTreeMap<String, String> = a
+                    .get("params")
+                    .and_then(Value::as_object)
+                    .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect())
+                    .unwrap_or_default();
+                let run = self.autopilot_recipe(&name, &params, s("brain")).await?;
+                let r = self.autopilot.wait(&run, Duration::from_secs(600)).await;
+                json!({"run_id": r.id, "status": r.status, "answer": r.answer, "data": r.data, "error": r.error})
+            }
+            "autopilot_recipes" => json!({"recipes": self.autopilot.recipes().into_iter().map(|(r, src)| json!({"name": r.name, "description": r.description, "params": r.params, "source": src})).collect::<Vec<_>>()}),
             "orchestrator_status" => serde_json::to_value(self.sentie.status().await)?,
             "spaces_list" => serde_json::to_value(self.spaces.list().await)?,
             "space_control" => {

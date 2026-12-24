@@ -66,6 +66,35 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Autopilot: an agent operates a web browser to do the task (asks you in
+    /// the terminal before risky actions)
+    Autopilot {
+        task: Vec<String>,
+        /// Page to open first
+        #[arg(long)]
+        url: Option<String>,
+        /// Agent that decides each action (default autopilot.brain)
+        #[arg(long)]
+        brain: Option<String>,
+        #[arg(long)]
+        max_steps: Option<u32>,
+        /// Run a saved recipe instead of a free task
+        #[arg(long)]
+        recipe: Option<String>,
+        /// Recipe parameter, e.g. --param item=kettle (repeatable)
+        #[arg(long = "param")]
+        params: Vec<String>,
+        /// Show / hide the browser window
+        #[arg(long, conflicts_with = "hidden")]
+        show: bool,
+        #[arg(long)]
+        hidden: bool,
+        /// Approve risky actions without asking
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// ECC code review of uncommitted changes (exit 2 on Block)
     Review {
         #[arg(long)]
@@ -198,7 +227,18 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let cfg = HubConfig::load(cli.config.as_deref())?;
+    let mut cfg = HubConfig::load(cli.config.as_deref())?;
+    if let Cmd::Autopilot { show, hidden, yes, .. } = &cli.cmd {
+        if *show {
+            cfg.autopilot.headless = Some(false);
+        }
+        if *hidden {
+            cfg.autopilot.headless = Some(true);
+        }
+        if *yes {
+            cfg.autopilot.approve_sensitive = false;
+        }
+    }
     if let Cmd::New { id, template, persona } = &cli.cmd {
         let t = scaffold::Template::parse(template).ok_or_else(|| anyhow::anyhow!("unknown template '{template}'"))?;
         let dir = scaffold::create(&cfg.resolve(&cfg.server.spaces_dir), id, t, persona.as_deref())?;
@@ -323,6 +363,69 @@ async fn dispatch(cmd: Cmd, hub: Arc<Hub>) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&*r)?);
             } else {
                 println!("{}", r.to_markdown());
+            }
+        }
+        Cmd::Autopilot { task, url, brain, max_steps, recipe, params, json, .. } => {
+            use kiro_spaces::autopilot::{Control, RunStatus, StartRun};
+            let run = match recipe {
+                Some(name) => {
+                    let p = params.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+                    hub.autopilot_recipe(&name, &p, brain).await?
+                }
+                None => hub.autopilot_start(StartRun { task: task.join(" "), brain, start_url: url, max_steps, recipe: None }).await?,
+            };
+            let id = run.read().await.id.to_string();
+            {
+                let r = run.read().await;
+                eprintln!("autopilot run {id} · brain {} · {}", r.brain, if hub.autopilot.headless() { "hidden browser" } else { "browser window" });
+            }
+            let mut printed = 0;
+            let ask = |q: &str| -> String {
+                use std::io::Write;
+                eprint!("{q} ");
+                let _ = std::io::stderr().flush();
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                line.trim().to_string()
+            };
+            loop {
+                let r = run.read().await.clone();
+                for st in &r.steps[printed..] {
+                    let mark = if st.ok { "✓" } else { "✗" };
+                    eprintln!("{mark} {:>2}. {} — {}", st.n, st.action, st.result.chars().take(160).collect::<String>());
+                    if !st.thought.is_empty() {
+                        eprintln!("      {}", st.thought);
+                    }
+                }
+                printed = r.steps.len();
+                match r.status {
+                    RunStatus::AwaitingApproval => {
+                        let p = r.pending.clone().unwrap();
+                        let a = ask(&format!("⚠  Autopilot wants to {} [{}]. Allow? (y = yes, anything else = no, text = reason)", p.reason, p.target));
+                        let c = if a.eq_ignore_ascii_case("y") || a.eq_ignore_ascii_case("yes") { Control::Approve } else { Control::Deny { note: Some(if a.eq_ignore_ascii_case("n") { String::new() } else { a }) } };
+                        hub.autopilot.control(&id, c).await?;
+                    }
+                    RunStatus::AwaitingInput => {
+                        let a = ask(&format!("?  {}", r.question.clone().unwrap_or_default()));
+                        hub.autopilot.control(&id, Control::Reply { text: a }).await?;
+                    }
+                    s if s.is_finished() => {
+                        if json {
+                            println!("{}", serde_json::to_string_pretty(&serde_json::json!({"run_id": r.id, "status": r.status, "answer": r.answer, "data": r.data, "error": r.error, "url": r.url}))?);
+                        } else {
+                            println!("{:?}: {}", r.status, r.answer.clone().or(r.error.clone()).unwrap_or_default());
+                            if r.data.as_object().is_some_and(|o| !o.is_empty()) {
+                                println!("{}", serde_json::to_string_pretty(&r.data)?);
+                            }
+                        }
+                        if r.status != RunStatus::Done {
+                            anyhow::bail!("autopilot run {:?}", r.status);
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
         }
         Cmd::Review { path, base, no_llm, backend, json } => {

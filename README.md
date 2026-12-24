@@ -64,6 +64,17 @@ The final step should return `CHECK total=900 delta=1`. Try moving the first tas
 
 Use `./target/debug/kspaces` in place of `kspaces` unless installed on your path. Remote providers can bill for requests. Token and cost fields depend on what each adapter receives. Local budgets are routing hints.
 
+## Automate web apps without an API (Autopilot)
+
+Autopilot lets an agent operate a real Chrome or Edge window: it reads the page, clicks and types, and returns an answer plus JSON. Any registered agent can be the brain (`copilot-teams`, `kiro`, `claude-cli`, …). You can pause and take over, stop, answer its questions and add instructions. Passwords, payments, deletes and sends wait for your approval, and `allowed_domains` keeps it on the sites you choose. Save a task with `{parameters}` as a recipe and call it like an API:
+
+```bash
+kspaces autopilot "Find the cheapest kettle in stock" --url http://127.0.0.1:8765/ --show
+curl -X POST localhost:7860/api/autopilot/recipes/lead_lookup/run -H 'content-type: application/json' -d '{"params":{"company":"Acme"}}'
+```
+
+It is also an MCP tool (`autopilot_run`) for Kiro and a Teams command (`autopilot <task>`). Details: [README.vi.md](README.vi.md#autopilot-agent-tự-thao-tác-trình-duyệt-thay-cho-api).
+
 ## Development
 
 ```sh

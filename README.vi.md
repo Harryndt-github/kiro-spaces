@@ -271,6 +271,58 @@ curl -X POST localhost:7860/api/tasks/$ID/control -H 'content-type: application/
 
 ![Orchestrate](docs/ui-orchestrate.png)
 
+### Autopilot: agent tự thao tác trình duyệt (thay cho API)
+
+Giống Skydive của OpenAI nhưng chạy trong OrchestraAI: một agent đọc trang web, bấm
+và gõ như người dùng, để tự động hoá công việc trên các ứng dụng web **không có API**
+(hoặc bạn không có quyền dùng API). "Bộ não" quyết định từng thao tác là **bất kỳ agent
+nào** đã đăng ký: `copilot-teams` (Copilot trong Teams), `kiro`, `claude-cli`,
+`codex-cli`, `agy-cli`… Mỗi bước, trang được chuyển thành văn bản (URL, tiêu đề, danh
+sách nút/ô nhập đánh số, nội dung) cộng một ảnh chụp màn hình; agent trả về một thao
+tác JSON (`click`, `type`, `goto`, `select`, `press`, `scroll`, `extract`, `ask_user`,
+`done`), OrchestraAI thực hiện nó trong Chrome/Edge thật qua DevTools protocol.
+
+- **Bạn vẫn điều khiển:** Pause (rồi tự thao tác trong cửa sổ trình duyệt), Resume,
+  Stop, gửi chỉ dẫn mới giữa chừng, trả lời câu hỏi của agent.
+- **Duyệt thao tác rủi ro:** gõ mật khẩu hoặc số thẻ, bấm Thanh toán / Đặt hàng / Xóa /
+  Gửi / Đăng nhập… luôn chờ bạn bấm **Allow** (tắt bằng `approve_sensitive = false`).
+- **Giới hạn tên miền:** `allowed_domains` chặn agent mở trang ngoài danh sách.
+- **Đăng nhập một lần:** trình duyệt của Autopilot dùng profile riêng
+  (`.kspaces/autopilot/profile`), nên trang nào bạn đã đăng nhập trong cửa sổ đó thì lần
+  sau không phải đăng nhập lại. Hoặc dùng chính Chrome của bạn: mở Chrome với
+  `--remote-debugging-port=9222` rồi đặt `connect_url = "http://127.0.0.1:9222"`.
+- **Recipe = API tự làm:** lưu một tác vụ có tham số rồi gọi như API, nhận JSON:
+
+```toml
+[autopilot]
+brain = "copilot-teams"          # hoặc "kiro", "claude-cli", ...
+allowed_domains = ["crm.example.com"]
+
+[[autopilot.recipes]]
+name = "lead_lookup"
+task = "Mở CRM, tìm khách hàng {company} và lấy email, số điện thoại, trạng thái"
+params = ["company"]
+start_url = "https://crm.example.com/"
+output = { email = "string", phone = "string", status = "string" }
+```
+
+```bash
+curl -X POST localhost:7860/api/autopilot/recipes/lead_lookup/run \
+  -H 'content-type: application/json' -d '{"params": {"company": "Acme"}}'
+# → {"status":"done","answer":"…","data":{"email":"…","phone":"…","status":"…"}}
+```
+
+Chạy ở đâu cũng được:
+
+| Nơi | Cách dùng |
+|---|---|
+| Web | tab **Autopilot**: xem ảnh trực tiếp, nhật ký từng bước, duyệt / trả lời / dừng; "Save as recipe" |
+| Terminal | `kspaces autopilot "task" --url https://… --show` (hỏi duyệt ngay trong terminal; `--recipe lead_lookup --param company=Acme`) |
+| Kiro / MCP | tool `autopilot_run`, `autopilot_recipe`, `autopilot_recipes` |
+| Teams | `autopilot <task>`, `recipe lead_lookup company=Acme`; yêu cầu duyệt và kết quả được gửi lại kênh, trả lời `approve <id>`, `deny <id> <lý do>`, `answer <id> <text>` |
+
+![Autopilot](docs/ui-autopilot.png)
+
 ### Kết nối (đăng nhập trong app)
 
 Tab **Connections** liệt kê mọi nhà cung cấp, trạng thái kết nối và cách đăng nhập:

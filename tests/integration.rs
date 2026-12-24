@@ -766,3 +766,146 @@ enabled = false
     assert_eq!(w["auth"], "none");
     assert_eq!(w["health"]["state"], "up");
 }
+
+// ---------------------------------------------------------------------------
+// Autopilot: a real headless Chromium driven by a scripted brain agent
+// ---------------------------------------------------------------------------
+
+async fn start_shop() -> String {
+    use axum::extract::Query;
+    use axum::response::Html;
+    let page = |body: String| Html(format!("<!doctype html><html><head><title>Kettle Shop</title></head><body>{body}</body></html>"));
+    let app = Router::new()
+        .route("/", get(move || async move { page("<h1>Kettle Shop</h1><form action='/search'><label for=q>Search products</label> <input id=q name=q type=search><button>Go</button></form>".into()) }))
+        .route(
+            "/search",
+            get(move |Query(q): Query<BTreeMap<String, String>>| async move {
+                let q = q.get("q").cloned().unwrap_or_default();
+                page(format!("<h1>Results for {q}</h1><ul><li><a href='/product/1'>Steel kettle</a></li><li><a href='/product/2'>Teapot</a></li></ul>"))
+            }),
+        )
+        .route(
+            "/product/1",
+            get(move || async move { page("<h1>Steel kettle</h1><p>Price: $25</p><form method=post action='/order'><input type=hidden name=item value=1><button>Place order</button></form>".into()) }),
+        )
+        .route("/order", post(move || async move { page("<h1>Thank you</h1><p>Order #42 confirmed</p>".into()) }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn autopilot_drives_a_real_browser_with_approval_questions_and_recipes() {
+    use kiro_spaces::autopilot::{Control, RunStatus, StartRun};
+    if kiro_spaces::autopilot::cdp::find_chrome().is_none() {
+        eprintln!("skipping: no Chrome/Chromium on this machine");
+        return;
+    }
+    set_env();
+    let (mock, _m) = start_mock().await;
+    let shop = start_shop().await;
+    let d = tempfile::tempdir().unwrap();
+    let brain = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/autopilot_brain.py");
+    let extra = format!(
+        r#"
+[autopilot]
+brain = "shopper"
+headless = true
+max_steps = 12
+allowed_domains = ["127.0.0.1"]
+
+[[autopilot.recipes]]
+name = "kettle_price"
+task = "Find the price of the {{item}}"
+params = ["item"]
+start_url = "{shop}/"
+output = {{ price = "number" }}
+
+[[agents]]
+id = "shopper"
+kind = "process"
+command = "python3"
+args = ["{}"]
+"#,
+        brain.display()
+    );
+    let text = config(d.path(), &mock, &extra).replace(&format!("endpoint = \"{mock}/v1\""), "endpoint = \"http://127.0.0.1:9/v1\"");
+    let hub = hub_with(d.path(), &text).await;
+    let ap = hub.autopilot.clone();
+    let wait_status = |run: kiro_spaces::autopilot::SharedRun, want: RunStatus| async move {
+        for _ in 0..300 {
+            let r = run.read().await.clone();
+            if r.status == want {
+                return r;
+            }
+            assert!(!r.status.is_finished(), "run ended early: {:?} {:?}\n{:#?}", r.status, r.error, r.steps);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("run never reached {want:?}: {:#?}", run.read().await.steps);
+    };
+
+    // 1. full purchase: search, open product, extract, ask the user, approve the order
+    let run = hub.autopilot_start(StartRun { task: "Buy the steel kettle".into(), start_url: Some(format!("{shop}/")), ..Default::default() }).await.unwrap();
+    let id = run.read().await.id.to_string();
+    let r = wait_status(run.clone(), RunStatus::AwaitingInput).await;
+    assert_eq!(r.question.as_deref(), Some("Where should I ship it?"));
+    assert_eq!(r.data["price"], 25, "extract saved the price before asking");
+    ap.control(&id, Control::Reply { text: "ship_to: Hanoi office".into() }).await.unwrap();
+    let r = wait_status(run.clone(), RunStatus::AwaitingApproval).await;
+    let p = r.pending.clone().unwrap();
+    assert!(p.reason.contains("Place order"), "{p:?}");
+    assert!(r.url.ends_with("/product/1"), "{}", r.url);
+    ap.control(&id, Control::Approve).await.unwrap();
+    let r = ap.wait(&run, Duration::from_secs(60)).await;
+    assert_eq!(r.status, RunStatus::Done, "{:?} {:#?}", r.error, r.steps);
+    assert_eq!(r.data["order"], "42");
+    assert_eq!(r.data["price"], 25);
+    assert_eq!(r.answer.as_deref(), Some("Ordered the kettle"));
+    let actions: Vec<&str> = r.steps.iter().map(|s| s.action["action"].as_str().unwrap()).collect();
+    assert_eq!(actions, vec!["type", "click", "extract", "ask_user", "click", "done"]);
+    assert!(r.steps[0].result.contains("pressed Enter → now at"), "{}", r.steps[0].result);
+    assert!(r.notes.iter().any(|n| n.contains("Hanoi office")));
+    assert!(r.shots >= 6);
+    let jpg = std::fs::read(ap.shot_path(&id, r.shots)).unwrap();
+    assert_eq!(&jpg[..3], &[0xFF, 0xD8, 0xFF], "screenshots are JPEGs");
+
+    // 2. the user denies the order: the brain is told and stops
+    let run = hub.autopilot_start(StartRun { task: "Buy the steel kettle".into(), start_url: Some(format!("{shop}/")), ..Default::default() }).await.unwrap();
+    let id2 = run.read().await.id.to_string();
+    wait_status(run.clone(), RunStatus::AwaitingInput).await;
+    ap.control(&id2, Control::Reply { text: "ship_to: home".into() }).await.unwrap();
+    wait_status(run.clone(), RunStatus::AwaitingApproval).await;
+    ap.control(&id2, Control::Deny { note: Some("too expensive".into()) }).await.unwrap();
+    let r = ap.wait(&run, Duration::from_secs(60)).await;
+    assert_eq!(r.status, RunStatus::Done);
+    assert_eq!(r.data["declined"], true);
+    assert!(r.steps.iter().any(|s| !s.ok && s.result.contains("did not allow this action: too expensive")));
+
+    // 3. stop while waiting for an answer
+    let run = hub.autopilot_start(StartRun { task: "Buy the steel kettle".into(), start_url: Some(format!("{shop}/")), ..Default::default() }).await.unwrap();
+    let id3 = run.read().await.id.to_string();
+    wait_status(run.clone(), RunStatus::AwaitingInput).await;
+    ap.control(&id3, Control::Stop).await.unwrap();
+    let r = ap.wait(&run, Duration::from_secs(20)).await;
+    assert_eq!(r.status, RunStatus::Stopped);
+
+    // 4. a recipe called like an API over HTTP, plus screenshots over HTTP
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let app = kiro_spaces::web::router(hub.clone());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let out: Value = http.post(format!("{base}/api/autopilot/recipes/kettle_price/run")).json(&json!({"params": {"item": "kettle"}})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(out["status"], "done", "{out}");
+    assert_eq!(out["data"]["price"], 25);
+    let r = http.post(format!("{base}/api/autopilot/recipes/kettle_price/run")).json(&json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 400, "missing parameter is rejected");
+    let shot = http.get(format!("{base}/api/autopilot/runs/{id}/shot/latest")).send().await.unwrap();
+    assert_eq!(shot.headers()["content-type"], "image/jpeg");
+
+    // 5. outside the allowed domains is refused
+    let e = hub.autopilot_start(StartRun { task: "x".into(), start_url: Some("https://example.com".into()), ..Default::default() }).await;
+    assert!(e.is_err());
+    hub.shutdown().await;
+}

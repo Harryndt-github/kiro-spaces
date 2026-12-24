@@ -17,6 +17,8 @@ pub struct HubConfig {
     pub orchestrator: OrchestratorConfig,
     pub harness: HarnessConfig,
     pub teams: TeamsConfig,
+    /// Autopilot: agents that operate a browser for you.
+    pub autopilot: AutopilotConfig,
     /// Agents declared inline. Spaces in `server.spaces_dir` add more.
     pub agents: Vec<AgentConfig>,
     /// Directory the config file was loaded from; relative paths resolve here.
@@ -181,6 +183,71 @@ impl Default for HarnessConfig {
             review_exclude: vec!["vendor/".into()],
         }
     }
+}
+
+/// Autopilot (computer-use) settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutopilotConfig {
+    /// Agent that decides each action (any agent id: copilot-teams, kiro,
+    /// claude-cli, …). Unset → the first `orchestrator.fallback_planner`.
+    pub brain: Option<String>,
+    /// Chrome / Edge / Chromium executable (auto-detected when unset).
+    pub chrome_path: Option<PathBuf>,
+    /// Hide the browser window. Default: shown on macOS/Windows, hidden elsewhere.
+    pub headless: Option<bool>,
+    /// Drive your own running Chrome instead (started with
+    /// `--remote-debugging-port=9222`): `http://127.0.0.1:9222`.
+    pub connect_url: Option<String>,
+    /// Browser profile folder (sign-ins kept between runs). Default `<data_dir>/autopilot/profile`.
+    pub profile_dir: Option<PathBuf>,
+    pub max_steps: u32,
+    /// Ask before passwords, payments, deletes, sends and form submissions.
+    pub approve_sensitive: bool,
+    /// When non-empty, only these domains (and their subdomains) may be opened.
+    pub allowed_domains: Vec<String>,
+    pub width: u32,
+    pub height: u32,
+    /// Saved automations callable like an API.
+    pub recipes: Vec<Recipe>,
+}
+
+impl Default for AutopilotConfig {
+    fn default() -> Self {
+        Self {
+            brain: None,
+            chrome_path: None,
+            headless: None,
+            connect_url: None,
+            profile_dir: None,
+            max_steps: 25,
+            approve_sensitive: true,
+            allowed_domains: vec![],
+            width: 1280,
+            height: 800,
+            recipes: vec![],
+        }
+    }
+}
+
+/// A saved automation: a task template with `{param}` placeholders.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Recipe {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub task: String,
+    #[serde(default)]
+    pub params: Vec<String>,
+    #[serde(default)]
+    pub start_url: Option<String>,
+    #[serde(default)]
+    pub brain: Option<String>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
+    /// Describe the JSON you want back, e.g. `{ price = "number", title = "string" }`.
+    #[serde(default)]
+    pub output: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

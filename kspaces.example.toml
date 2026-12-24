@@ -31,6 +31,21 @@ personas = ["code-reviewer", "build-error-resolver", "security-reviewer", "plann
 allow_shell = true
 review_exclude = ["vendor/", "assets/ecc/"]   # vendored ECC docs contain intentional BAD examples
 
+[autopilot]
+# brain = "copilot-teams"           # agent that decides each browser action (default: first fallback planner)
+# headless = false                  # show the browser window (default on macOS/Windows)
+# connect_url = "http://127.0.0.1:9222"  # drive your own Chrome started with --remote-debugging-port=9222
+approve_sensitive = true            # ask before passwords, payments, deletes, sends
+# allowed_domains = ["crm.example.com"]
+max_steps = 25
+
+# [[autopilot.recipes]]
+# name = "lead_lookup"
+# task = "Open the CRM, find {company} and read its email, phone and status"
+# params = ["company"]
+# start_url = "https://crm.example.com/"
+# output = { email = "string", phone = "string", status = "string" }
+
 [teams]
 outgoing_secret_env = "TEAMS_OUTGOING_SECRET"      # security token of the Teams outgoing webhook
 incoming_webhook_env = "TEAMS_INCOMING_WEBHOOK_URL" # Workflows / incoming webhook URL for results

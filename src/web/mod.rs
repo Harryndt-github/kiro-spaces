@@ -69,6 +69,14 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/tasks", get(tasks).post(submit))
         .route("/api/tasks/{id}", get(task))
         .route("/api/tasks/{id}/control", post(task_control))
+        .route("/api/autopilot", get(autopilot_overview))
+        .route("/api/autopilot/runs", post(autopilot_start))
+        .route("/api/autopilot/runs/{id}", get(autopilot_run))
+        .route("/api/autopilot/runs/{id}/control", post(autopilot_control))
+        .route("/api/autopilot/runs/{id}/shot/{n}", get(autopilot_shot))
+        .route("/api/autopilot/recipes", get(autopilot_recipes).post(autopilot_recipe_save))
+        .route("/api/autopilot/recipes/{name}", axum::routing::delete(autopilot_recipe_delete))
+        .route("/api/autopilot/recipes/{name}/run", post(autopilot_recipe_run))
         .route("/api/connections", get(connections))
         .route("/api/connections/{id}/enabled", post(connection_enabled))
         .route("/api/connections/{id}/key", axum::routing::put(connection_key_set).delete(connection_key_delete))
@@ -243,6 +251,85 @@ async fn task(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<V
 /// Body: `{"action": "retry_step", "step": "s2", "feedback": "…"}` etc.
 async fn task_control(State(st): State<AppState>, Path(id): Path<String>, Json(a): Json<crate::orchestrator::Action>) -> ApiResult<Value> {
     Ok(Json(json!(st.hub.control(&id, a).await?)))
+}
+
+// ----- Autopilot -----
+
+async fn autopilot_overview(State(st): State<AppState>) -> ApiResult<Value> {
+    let ap = &st.hub.autopilot;
+    let brain = st.hub.autopilot_brain(None).await.ok();
+    Ok(Json(json!({"status": ap.status(), "default_brain": brain, "runs": ap.runs().await.into_iter().map(|r| json!({
+        "id": r.id, "task": r.task, "status": r.status, "brain": r.brain, "created_at": r.created_at, "steps": r.steps.len(), "recipe": r.recipe
+    })).collect::<Vec<_>>()})))
+}
+
+async fn autopilot_start(State(st): State<AppState>, Json(b): Json<crate::autopilot::StartRun>) -> ApiResult<Value> {
+    let run = st.hub.autopilot_start(b).await?;
+    let r = run.read().await.clone();
+    Ok(Json(json!(r)))
+}
+
+async fn autopilot_run(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    let run = st.hub.autopilot.get(&id).await.ok_or_else(|| anyhow::anyhow!("unknown run"))?;
+    let r = run.read().await.clone();
+    Ok(Json(json!(r)))
+}
+
+async fn autopilot_control(State(st): State<AppState>, Path(id): Path<String>, Json(c): Json<crate::autopilot::Control>) -> ApiResult<Value> {
+    Ok(Json(json!(st.hub.autopilot.control(&id, c).await?)))
+}
+
+async fn autopilot_shot(State(st): State<AppState>, Path((id, n)): Path<(String, String)>) -> Response {
+    let run = match st.hub.autopilot.get(&id).await {
+        Some(r) => r,
+        None => return (StatusCode::NOT_FOUND, "unknown run").into_response(),
+    };
+    let n: u32 = if n == "latest" { run.read().await.shots } else { n.parse().unwrap_or(0) };
+    let id = run.read().await.id.to_string();
+    match tokio::fs::read(st.hub.autopilot.shot_path(&id, n)).await {
+        Ok(b) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], b).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "no screenshot").into_response(),
+    }
+}
+
+async fn autopilot_recipes(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!(st.hub.autopilot.recipes().into_iter().map(|(r, src)| { let mut v = json!(r); v["source"] = json!(src); v }).collect::<Vec<_>>())))
+}
+
+async fn autopilot_recipe_save(State(st): State<AppState>, Json(r): Json<crate::config::Recipe>) -> ApiResult<Value> {
+    st.hub.autopilot.save_recipe(r)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn autopilot_recipe_delete(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<Value> {
+    st.hub.autopilot.delete_recipe(&name)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize, Default)]
+struct RecipeRunBody {
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, Value>,
+    #[serde(default)]
+    brain: Option<String>,
+    /// Wait for the result (default true): the call then works like an API.
+    #[serde(default)]
+    wait: Option<bool>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+/// Run a recipe like an API call: `{"params": {...}}` → `{"status", "answer", "data"}`.
+async fn autopilot_recipe_run(State(st): State<AppState>, Path(name): Path<String>, body: Option<Json<RecipeRunBody>>) -> ApiResult<Value> {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let params = b.params.into_iter().map(|(k, v)| (k, v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
+    let run = st.hub.autopilot_recipe(&name, &params, b.brain).await?;
+    if !b.wait.unwrap_or(true) {
+        let r = run.read().await.clone();
+        return Ok(Json(json!({"run_id": r.id, "status": r.status})));
+    }
+    let r = st.hub.autopilot.wait(&run, std::time::Duration::from_secs(b.timeout_secs.unwrap_or(600).clamp(5, 3600))).await;
+    Ok(Json(json!({"run_id": r.id, "status": r.status, "answer": r.answer, "data": r.data, "error": r.error, "steps": r.steps.len(), "pending": r.pending, "question": r.question})))
 }
 
 /// Sign-in and key endpoints change this machine: allow them only on a
@@ -459,7 +546,8 @@ async fn teams_outgoing(State(st): State<AppState>, headers: HeaderMap, body: By
     if text.is_empty() || text.eq_ignore_ascii_case("help") {
         return Json(teams::reply(
             "OrchestraAI hub — mention me with a task, e.g. *review the auth module and summarize risks for the team*. \
-             Commands: `agents`, `status <task-id>`.",
+             Commands: `agents`, `status <task-id>`, `autopilot <task>` (operate a browser), `recipe <name> key=value …`, \
+             `approve <run-id>`, `deny <run-id> <reason>`, `answer <run-id> <text>`.",
         ))
         .into_response();
     }
@@ -474,12 +562,61 @@ async fn teams_outgoing(State(st): State<AppState>, headers: HeaderMap, body: By
         };
         return Json(teams::reply(&msg)).into_response();
     }
+    if let Some(reply) = teams_autopilot(&st, &text).await {
+        return Json(teams::reply(&reply)).into_response();
+    }
     let from = teams::sender_name(&activity);
     let notify = st.hub.teams_webhook().is_some();
     let rec = st.hub.submit(&text, &format!("teams:{from}"), None, false, notify).await;
     let id = rec.read().await.id;
     let follow = if notify { "I'll post the result in this channel." } else { "Reply `status <id>` to check progress." };
     Json(teams::reply(&format!("OrchestraAI · Task `{id}` accepted from {from}. {follow}"))).into_response()
+}
+
+/// Autopilot commands from Teams; None when `text` is not one.
+async fn teams_autopilot(st: &AppState, text: &str) -> Option<String> {
+    use crate::autopilot::Control;
+    let (cmd, rest) = text.split_once(char::is_whitespace).map(|(a, b)| (a.to_lowercase(), b.trim().to_string())).unwrap_or((text.to_lowercase(), String::new()));
+    let hub = &st.hub;
+    let id_and = |rest: &str| -> (String, String) {
+        let (id, more) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        (id.trim().to_string(), more.trim().to_string())
+    };
+    let follow = hub.teams_webhook().is_some();
+    let done = |r: anyhow::Result<crate::autopilot::SharedRun>| async move {
+        match r {
+            Ok(run) => {
+                let id = run.read().await.id;
+                if follow {
+                    hub.autopilot_follow_in_teams(run);
+                }
+                format!("Autopilot run `{id}` started.{}", if follow { " I'll post approvals and the result here." } else { "" })
+            }
+            Err(e) => format!("Autopilot: {e:#}"),
+        }
+    };
+    Some(match cmd.as_str() {
+        "autopilot" if !rest.is_empty() => done(hub.autopilot_start(crate::autopilot::StartRun { task: rest, ..Default::default() }).await).await,
+        "recipe" if !rest.is_empty() => {
+            let mut parts = rest.split_whitespace();
+            let name = parts.next().unwrap_or("").to_string();
+            let params = parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            done(hub.autopilot_recipe(&name, &params, None).await).await
+        }
+        "approve" | "deny" | "answer" if !rest.is_empty() => {
+            let (id, more) = id_and(&rest);
+            let c = match cmd.as_str() {
+                "approve" => Control::Approve,
+                "deny" => Control::Deny { note: Some(more) },
+                _ => Control::Reply { text: more },
+            };
+            match hub.autopilot.control(&id, c).await {
+                Ok(_) => format!("OK, {cmd} sent to run `{id}`."),
+                Err(e) => format!("Autopilot: {e:#}"),
+            }
+        }
+        _ => return None,
+    })
 }
 
 // ----- Space app reverse proxy -----
