@@ -61,6 +61,20 @@ impl Agent for SentieAgent {
 
 /// Built-in agents: Kiro and Microsoft 365 Copilot (Teams). Config entries with
 /// the same id override them.
+/// Sign-in settings an agent can get from the Connections page (they win over
+/// kspaces.toml so the user can sign in without editing files).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct AgentSettings {
+    /// Kiro Enterprise: IAM Identity Center start URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kiro_start_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kiro_region: Option<String>,
+    /// Copilot: `browser` or `graph`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
 pub fn builtin_agents() -> Vec<AgentConfig> {
     let mut kiro = AgentConfig::new("kiro", AgentKind::KiroCli);
     kiro.name = Some("Kiro".into());
@@ -128,8 +142,14 @@ pub struct Hub {
     pub logins: crate::connections::LoginManager,
     /// agent id → enabled, set from the Connections page (overrides the config).
     overrides: RwLock<BTreeMap<String, bool>>,
+    /// agent id → sign-in settings saved from the Connections page.
+    settings: std::sync::RwLock<BTreeMap<String, AgentSettings>>,
     /// Agents that operate a browser (computer use).
     pub autopilot: Arc<crate::autopilot::Autopilot>,
+}
+
+fn data_dir_settings(cfg: &HubConfig) -> PathBuf {
+    cfg.resolve(&cfg.server.data_dir).join("agent_settings.json")
 }
 
 impl Hub {
@@ -166,6 +186,9 @@ impl Hub {
             health_cache: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             logins: Default::default(),
             overrides: RwLock::new(overrides),
+            settings: std::sync::RwLock::new(
+                std::fs::read_to_string(data_dir_settings(&cfg)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            ),
             cfg,
         });
         hub.reload().await?;
@@ -223,6 +246,9 @@ impl Hub {
                 Ok(None) => {}
                 Err(e) => warnings.push(format!("{e:#}")),
             }
+        }
+        for (c, _) in decls.iter_mut() {
+            self.apply_settings(c);
         }
         let overrides = self.overrides.read().await.clone();
         for (c, source) in decls.iter().filter(|(c, _)| overrides.get(&c.id).copied().unwrap_or(c.enabled)) {
@@ -553,7 +579,52 @@ impl Hub {
         let configured: BTreeSet<&str> = self.cfg.agents.iter().map(|a| a.id.as_str()).collect();
         let mut v: Vec<AgentConfig> = builtin_agents().into_iter().filter(|b| !configured.contains(b.id.as_str())).collect();
         v.extend(self.cfg.agents.iter().cloned());
+        for c in v.iter_mut() {
+            self.apply_settings(c);
+        }
         v
+    }
+
+    /// Saved sign-in settings, and the data-dir browser profile for Copilot.
+    fn apply_settings(&self, c: &mut AgentConfig) {
+        if let Some(s) = self.settings.read().unwrap().get(&c.id) {
+            if s.kiro_start_url.is_some() {
+                c.kiro_start_url = s.kiro_start_url.clone().filter(|v| !v.trim().is_empty());
+            }
+            if s.kiro_region.is_some() {
+                c.kiro_region = s.kiro_region.clone().filter(|v| !v.trim().is_empty());
+            }
+            if s.mode.is_some() {
+                c.mode = s.mode.clone().filter(|v| !v.trim().is_empty());
+            }
+        }
+        if c.kind == crate::config::AgentKind::CopilotTeams && c.profile_dir.is_none() {
+            c.profile_dir = Some(self.data_dir.join("copilot").join(&c.id).join("profile"));
+        }
+    }
+
+    /// Save sign-in settings from the Connections page and rebuild the agents.
+    pub async fn set_settings(&self, id: &str, s: AgentSettings) -> Result<Vec<String>> {
+        let c = self.declared(id)?;
+        if let Some(u) = s.kiro_start_url.as_deref().filter(|u| !u.trim().is_empty()) {
+            anyhow::ensure!(c.kind == crate::config::AgentKind::KiroCli, "start URL is for Kiro agents");
+            anyhow::ensure!(u.trim().starts_with("https://"), "the start URL must start with https:// (e.g. https://d-xxxxxxxxxx.awsapps.com/start)");
+        }
+        if let Some(r) = s.kiro_region.as_deref().filter(|r| !r.trim().is_empty()) {
+            anyhow::ensure!(r.trim().chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'), "region looks wrong (e.g. us-east-1)");
+        }
+        if let Some(m) = s.mode.as_deref().filter(|m| !m.is_empty()) {
+            anyhow::ensure!(m == "browser" || m == "graph", "mode is browser or graph");
+        }
+        let body = {
+            let mut all = self.settings.write().unwrap();
+            all.insert(id.to_string(), s);
+            serde_json::to_string_pretty(&*all)?
+        };
+        tokio::fs::create_dir_all(&self.data_dir).await?;
+        tokio::fs::write(self.data_dir.join("agent_settings.json"), body).await?;
+        self.health_cache.lock().await.remove(id);
+        self.reload().await
     }
 
     fn declared(&self, id: &str) -> Result<AgentConfig> {
@@ -596,6 +667,7 @@ impl Hub {
                 "key_source": key.as_deref().and_then(crate::secrets::source),
                 "health": health,
                 "login_session": login,
+                "settings": {"kiro_start_url": c.kiro_start_url, "kiro_region": c.kiro_region, "mode": c.mode},
             }));
         }
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
@@ -626,6 +698,17 @@ impl Hub {
 
     pub async fn start_login(&self, id: &str, terminal: bool) -> Result<Value> {
         let c = self.declared(id)?;
+        if c.kind == crate::config::AgentKind::CopilotTeams && crate::agents::copilot_teams::uses_browser(&c) {
+            let web = crate::agents::copilot_web::CopilotWeb::shared(&c);
+            anyhow::ensure!(web.chrome().is_some(), "signing in to Copilot needs Chrome, Edge or Chromium on this computer (or set KSPACES_CHROME)");
+            self.health_cache.lock().await.remove(id);
+            tokio::spawn(async move {
+                if let Err(e) = web.login().await {
+                    tracing::warn!("copilot sign-in: {e:#}");
+                }
+            });
+            return Ok(json!({"browser": true, "message": "A browser window opened on Microsoft 365 Copilot. Sign in with your work account (the same one as in Teams); the window closes by itself when Copilot is ready."}));
+        }
         let spec = crate::connections::login_spec(&c).ok_or_else(|| anyhow!("agent '{id}' has no sign-in command (set login_command in kspaces.toml)"))?;
         self.health_cache.lock().await.remove(id);
         if terminal || spec.terminal {
@@ -777,9 +860,55 @@ impl Hub {
 
     pub async fn shutdown(&self) {
         self.autopilot.shutdown().await;
+        for c in self.declared_agents() {
+            if c.kind == crate::config::AgentKind::CopilotTeams && crate::agents::copilot_teams::uses_browser(&c) {
+                crate::agents::copilot_web::CopilotWeb::shared(&c).shutdown().await;
+            }
+        }
         self.spaces.stop_all().await;
         self.registry.shutdown_all().await;
         self.sentie.stop().await;
+    }
+
+    // ---------- Assistant ----------
+
+    /// Handle one chat message: reply, start an Autopilot run, or start an
+    /// orchestrated task. Returns what the chat shows and what to follow.
+    pub async fn assistant(self: &Arc<Self>, message: &str, history: &[crate::assistant::Turn]) -> Result<Value> {
+        use crate::assistant::{heuristic_route, parse_route, router_prompt, Route, ROUTER_SYSTEM};
+        let message = message.trim();
+        anyhow::ensure!(!message.is_empty(), "say what you need");
+        let mut router = None;
+        let route = match self.autopilot_brain(None).await {
+            Ok(brain) => {
+                let req = AgentRequest { prompt: router_prompt(message, history), system: Some(ROUTER_SYSTEM.into()), ..Default::default() };
+                let reply = tokio::time::timeout(Duration::from_secs(120), self.registry.invoke(&brain, req)).await;
+                router = Some(brain);
+                match reply {
+                    Ok(Ok(r)) => parse_route(&r.output).unwrap_or_else(|| {
+                        // a plain-text answer is a reply
+                        let t = r.output.trim();
+                        if t.is_empty() || t.starts_with('{') { heuristic_route(message) } else { Route::Reply { text: t.to_string() } }
+                    }),
+                    _ => heuristic_route(message),
+                }
+            }
+            Err(_) => heuristic_route(message),
+        };
+        Ok(match route {
+            Route::Reply { text } => json!({"mode": "reply", "text": text, "router": router}),
+            Route::Autopilot { task, start_url, say } => {
+                let start_url = start_url.filter(|u| crate::autopilot::domain_allowed(u, &self.cfg.autopilot.allowed_domains));
+                let run = self.autopilot_start(crate::autopilot::StartRun { task: task.clone(), start_url, ..Default::default() }).await?;
+                let id = run.read().await.id;
+                json!({"mode": "autopilot", "text": say.unwrap_or_else(|| format!("Working on it in the browser: {task}")), "run_id": id, "task": task, "router": router})
+            }
+            Route::Orchestrate { task, say } => {
+                let rec = self.submit(&task, "assistant", None, false, false).await;
+                let id = rec.read().await.id.to_string();
+                json!({"mode": "orchestrate", "text": say.unwrap_or_else(|| format!("Handing this to the agents: {task}")), "task_id": id, "task": task, "router": router})
+            }
+        })
     }
 
     // ---------- Autopilot ----------

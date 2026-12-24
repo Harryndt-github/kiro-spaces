@@ -958,3 +958,93 @@ async fn autopilot_driver_answers_dialogs_and_runs_time_out_without_an_answer() 
     assert!(r.error.as_deref().unwrap_or("").contains("no answer from you"), "{:?}", r.error);
     hub.shutdown().await;
 }
+
+/// A stand-in for Microsoft 365 Copilot Chat: a message box, an echo of the
+/// prompt, an answer streamed in pieces with a "Stop generating" button.
+async fn start_copilot_page() -> String {
+    use axum::response::{Html, Redirect};
+    let chat = r#"<!doctype html><html><body><h1>Copilot</h1><div id="log"><p>How can I help?</p></div>
+<button id="stop" style="display:none">Stop generating</button>
+<textarea id="box" style="width:400px;height:60px"></textarea>
+<script>
+const box = document.getElementById('box'), log = document.getElementById('log'), stop = document.getElementById('stop');
+box.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const q = box.value; box.value = '';
+  log.insertAdjacentHTML('beforeend', '<p class="me"></p>'); log.lastChild.textContent = q;
+  const ans = document.createElement('p'); ans.className = 'copilot'; log.appendChild(ans);
+  stop.style.display = 'inline';
+  const words = ('Copilot answer: the request had ' + q.length + ' characters. Have a nice day.').split(' ');
+  let i = 0;
+  const t = setInterval(() => { ans.textContent += (i ? ' ' : '') + words[i++]; if (i >= words.length) { clearInterval(t); setTimeout(() => stop.style.display = 'none', 1500); } }, 250);
+});
+</script></body></html>"#;
+    let app = Router::new()
+        .route("/chat", get(move || async move { Html(chat) }))
+        .route("/needs-login", get(|| async { Redirect::temporary("/login?next=chat") }))
+        .route("/login", get(|| async { Html("<html><body><p>Sign in to your account</p></body></html>") }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn copilot_through_the_teams_chat_page_and_the_assistant_routes_messages() {
+    use kiro_spaces::agents::{AgentRequest, HealthState};
+    if kiro_spaces::autopilot::cdp::find_chrome().is_none() {
+        eprintln!("skipping: no Chrome/Chromium on this machine");
+        return;
+    }
+    set_env();
+    let d = tempfile::tempdir().unwrap();
+    let (mock, _m) = start_mock().await;
+    let copilot = start_copilot_page().await;
+    let shop = start_shop().await;
+    std::env::set_var("KS_TEST_SHOP", &shop);
+    let brain = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assistant_brain.py");
+    let extra = format!(
+        "\n[autopilot]\nbrain = \"desk\"\nheadless = true\n\n[[agents]]\nid = \"desk\"\nkind = \"process\"\ncommand = \"python3\"\nargs = [\"{}\"]\n\n\
+         [[agents]]\nid = \"copilot-web\"\nkind = \"copilot-teams\"\nmode = \"browser\"\nurl = \"{copilot}/chat\"\n\n\
+         [[agents]]\nid = \"copilot-out\"\nkind = \"copilot-teams\"\nmode = \"browser\"\nurl = \"{copilot}/needs-login\"\ntimeout_secs = 20\n",
+        brain.display()
+    );
+    let text = config(d.path(), &mock, &extra).replace(&format!("endpoint = \"{mock}/v1\""), "endpoint = \"http://127.0.0.1:9/v1\"");
+    let hub = hub_with(d.path(), &text).await;
+
+    // Copilot in browser mode: not signed in yet, answers, then reports signed in
+    let cop = hub.registry.get("copilot-web").await.unwrap();
+    assert_eq!(cop.health().await.state, HealthState::Down);
+    let conns = hub.connections().await;
+    let row = conns.iter().find(|c| c["id"] == "copilot-web").unwrap();
+    assert_eq!(row["auth"], "browser", "{row}");
+    let r = hub.registry.invoke("copilot-web", AgentRequest::text("Summarise the Q3 report")).await.unwrap();
+    assert_eq!(r.output, "Copilot answer: the request had 23 characters. Have a nice day.", "{}", r.output);
+    assert_eq!(cop.health().await.state, HealthState::Up);
+    // a sign-in page is reported as such
+    let e = hub.registry.invoke("copilot-out", AgentRequest::text("hi")).await.unwrap_err();
+    assert!(format!("{e:#}").contains("not signed in"), "{e:#}");
+
+    // Kiro Enterprise settings from the Connections page change its sign-in command
+    hub.set_settings("kiro", kiro_spaces::hub::AgentSettings { kiro_start_url: Some("https://d-1.awsapps.com/start".into()), kiro_region: Some("eu-west-1".into()), mode: None }).await.unwrap();
+    let conns = hub.connections().await;
+    let kiro = conns.iter().find(|c| c["id"] == "kiro").unwrap();
+    assert_eq!(kiro["login"]["command"][3], "pro", "{kiro}");
+    assert_eq!(kiro["settings"]["kiro_region"], "eu-west-1");
+    assert!(hub.set_settings("kiro", kiro_spaces::hub::AgentSettings { kiro_start_url: Some("http://evil".into()), ..Default::default() }).await.is_err());
+
+    // the assistant: a reply, and a browser task that finishes with data
+    let r = hub.assistant("hello", &[]).await.unwrap();
+    assert_eq!(r["mode"], "reply");
+    assert_eq!(r["router"], "desk");
+    let r = hub.assistant("how much is the steel kettle?", &[]).await.unwrap();
+    assert_eq!(r["mode"], "autopilot", "{r}");
+    let run = hub.autopilot.get(r["run_id"].as_str().unwrap()).await.unwrap();
+    let done = hub.autopilot.wait(&run, Duration::from_secs(60)).await;
+    assert_eq!(done.data["price"], 25, "{:?}", done.error);
+    let r = hub.assistant("write a summary", &[]).await.unwrap();
+    assert_eq!(r["mode"], "orchestrate");
+    assert!(hub.task(r["task_id"].as_str().unwrap()).await.is_some());
+    hub.shutdown().await;
+}

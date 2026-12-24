@@ -75,6 +75,10 @@ curl -X POST localhost:7860/api/autopilot/recipes/lead_lookup/run -H 'content-ty
 
 It is also an MCP tool (`autopilot_run`) for Kiro and a Teams command (`autopilot <task>`). Details: [README.vi.md](README.vi.md#autopilot-agent-tự-thao-tác-trình-duyệt-thay-cho-api).
 
+## Assistant, Kiro Enterprise and Copilot without an API
+
+The **Assistant** tab is a chat you can also speak to. Each request is routed to a direct reply, an Autopilot run in a web app, or an orchestrated task. Kiro signs in with a Kiro Enterprise account (IAM Identity Center start URL and region, device code shown in Connections). Copilot can run through the Copilot chat you use in Teams in a signed-in browser (`mode = "browser"`), without a Graph app registration. Details: [README.vi.md](README.vi.md).
+
 ## Development
 
 ```sh

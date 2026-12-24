@@ -406,6 +406,13 @@ pub struct AgentConfig {
     // kiro-cli
     #[serde(default)]
     pub kiro_agent: Option<String>,
+    /// Kiro Enterprise / Pro: IAM Identity Center start URL
+    /// (`https://d-xxxxxxxxxx.awsapps.com/start`) used by Sign in.
+    #[serde(default)]
+    pub kiro_start_url: Option<String>,
+    /// AWS Region of that Identity Center directory (e.g. `us-east-1`).
+    #[serde(default)]
+    pub kiro_region: Option<String>,
 
     // copilot-teams
     #[serde(default)]
@@ -418,6 +425,23 @@ pub struct AgentConfig {
     pub refresh_token_env: Option<String>,
     #[serde(default)]
     pub time_zone: Option<String>,
+    /// copilot-teams: `graph` (Microsoft Graph Copilot Chat API), `browser`
+    /// (drive the Copilot chat you use in Teams through a signed-in browser,
+    /// no app registration or token needed) or unset = graph when a token is
+    /// configured, browser otherwise.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// copilot-teams browser mode: run the browser without a window (default true).
+    #[serde(default)]
+    pub headless: Option<bool>,
+    /// copilot-teams browser mode: browser profile that keeps the sign-in
+    /// (default `<data_dir>/copilot/profile`).
+    #[serde(default)]
+    pub profile_dir: Option<PathBuf>,
+    /// copilot-teams browser mode: CSS selector of Copilot's answers, when the
+    /// built-in detection picks the wrong text.
+    #[serde(default)]
+    pub response_selector: Option<String>,
 
     // persona
     #[serde(default)]
@@ -461,6 +485,12 @@ impl AgentConfig {
             quota_command: None,
             login_command: None,
             tool_args: None,
+            kiro_start_url: None,
+            kiro_region: None,
+            mode: None,
+            headless: None,
+            profile_dir: None,
+            response_selector: None,
             url: None,
             tool: None,
             prompt_arg: None,

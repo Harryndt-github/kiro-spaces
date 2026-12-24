@@ -39,13 +39,30 @@ pub struct CopilotTeamsAgent {
     client: reqwest::Client,
     token: Mutex<Option<CachedToken>>,
     login_base: String,
+    /// Browser mode: the Copilot chat page instead of the Graph API.
+    web: Option<std::sync::Arc<super::copilot_web::CopilotWeb>>,
+}
+
+/// Whether this Copilot agent drives the chat page in a browser (no Graph token).
+pub fn uses_browser(cfg: &AgentConfig) -> bool {
+    match cfg.mode.as_deref() {
+        Some("browser") => true,
+        Some(_) => false,
+        None => {
+            let env = cfg.token_env.clone().unwrap_or_else(|| "MS_GRAPH_TOKEN".into());
+            let token = std::env::var(&env).map(|v| !v.is_empty()).unwrap_or(false);
+            let refresh = cfg.tenant_id.is_some() && cfg.client_id.is_some() && cfg.refresh_token_env.is_some();
+            !(token || refresh)
+        }
+    }
 }
 
 impl CopilotTeamsAgent {
     pub fn new(cfg: AgentConfig, info: AgentInfo) -> Result<Self> {
         let client = reqwest::Client::builder().timeout(timeout_of(&cfg, 180)).build()?;
         let login_base = std::env::var("KSPACES_MS_LOGIN_BASE").unwrap_or_else(|_| LOGIN_BASE.into());
-        Ok(Self { cfg, info, client, token: Mutex::new(None), login_base })
+        let web = uses_browser(&cfg).then(|| super::copilot_web::CopilotWeb::shared(&cfg));
+        Ok(Self { cfg, info, client, token: Mutex::new(None), login_base, web })
     }
 
     fn base(&self) -> String {
@@ -133,6 +150,17 @@ impl Agent for CopilotTeamsAgent {
     }
 
     async fn health(&self) -> Health {
+        if let Some(w) = &self.web {
+            return if w.chrome().is_none() {
+                Health::down("browser mode needs Chrome, Edge or Chromium (set KSPACES_CHROME)")
+            } else if w.login_running() {
+                Health::down("signing in: finish in the browser window that opened")
+            } else if w.signed_in() {
+                Health::up(format!("signed in through the browser ({})", w.url()))
+            } else {
+                Health::down("not signed in: Connections → Copilot → Sign in (Microsoft 365 account)")
+            };
+        }
         match self.access_token().await {
             Ok(_) => Health::up(format!("Graph token available for {}", self.base())),
             Err(e) => Health::down(e.to_string()),
@@ -141,6 +169,14 @@ impl Agent for CopilotTeamsAgent {
 
     async fn invoke(&self, req: AgentRequest) -> Result<AgentResponse> {
         let start = Instant::now();
+        if let Some(w) = &self.web {
+            let mut text = req.full_prompt();
+            if let Some(sys) = req.system.as_ref().or(self.cfg.system_prompt.as_ref()) {
+                text = format!("{sys}\n\n{text}");
+            }
+            let output = w.ask(&text).await?;
+            return Ok(AgentResponse { agent_id: self.info.id.clone(), output, elapsed_ms: start.elapsed().as_millis(), raw: None, usage: None });
+        }
         let base = self.base();
         let conv = self.post(&format!("{base}/copilot/conversations"), json!({})).await?;
         let id = conv.get("id").and_then(Value::as_str).ok_or_else(|| anyhow!("no conversation id: {conv}"))?;

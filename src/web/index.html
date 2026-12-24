@@ -49,13 +49,38 @@ input.fb{flex:1;min-width:160px;padding:5px 8px}details summary{cursor:pointer;m
 .k-review{border-color:var(--accent)}.k-user{border-color:var(--info)}.k-plan{border-color:var(--warn)}.k-answer{border-color:var(--ok)}.k-system .mb{color:var(--muted)}
 .login{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}.sw{font-size:12px;color:var(--muted);display:flex;gap:4px;align-items:center}
 .kv{display:grid;grid-template-columns:180px 1fr;gap:6px 12px}.kv div:nth-child(odd){color:var(--muted)}
+/* assistant */
+.asst{max-width:760px;margin:0 auto;display:flex;flex-direction:column;min-height:calc(100vh - 140px)}
+.ashero{display:flex;flex-direction:column;align-items:center;gap:14px;margin:auto 0;padding:24px 0;transition:all .3s}
+.asst.chat .ashero{flex-direction:row;margin:0 0 8px;padding:4px 0;gap:10px}
+#mascot{width:168px;height:auto;image-rendering:pixelated;transition:width .3s}.asst.chat #mascot{width:56px}
+#mascot .eye{transform-box:fill-box;transform-origin:center;animation:blink 4.5s infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.15)}}
+#mascot .ant{animation:glow 1.6s infinite alternate}@keyframes glow{to{opacity:.35}}
+.m-listen #mascot{animation:bob .5s infinite alternate}.m-work #mascot{animation:bob 1.1s infinite alternate}@keyframes bob{to{transform:translateY(-6px)}}
+.m-listen #mascot .scr{fill:#123a33}
+.ashint{color:var(--muted);text-align:center;font-size:15px}.asst.chat .ashint{text-align:left;font-size:13px}
+.aspill{display:inline-flex;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:99px;box-shadow:0 4px 18px #0002;padding:6px}
+.aspill button{background:none;border:0;color:var(--text);width:52px;height:44px;border-radius:99px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.aspill button:hover{background:var(--panel2)}.aspill i{width:1px;height:26px;background:var(--line)}
+.aspill button.rec{background:var(--bad);color:#fff}
+.aslog{display:flex;flex-direction:column;gap:10px;flex:1;overflow:auto;padding:4px 2px 12px}
+.bub{max-width:85%;padding:9px 13px;border-radius:14px;white-space:pre-wrap;word-wrap:break-word}
+.bub.u{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+.bub.a{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
+.bub .job{margin-top:8px;border-top:1px solid var(--line);padding-top:8px;font-size:13px}
+.bub .job img{max-width:100%;max-height:220px;object-fit:cover;object-position:top;border:1px solid var(--line);border-radius:8px;margin-top:6px;cursor:zoom-in}
+.asbar{position:sticky;bottom:0;background:var(--bg);padding:10px 0 4px;display:none}.asst.typing .asbar,.asst.chat .asbar{display:block}
+.asbar .row{margin:0;flex-wrap:nowrap}.asbar textarea{min-height:44px;height:44px;flex:1;resize:none;border-radius:22px;padding:11px 16px}
+.asopts{display:flex;gap:12px;justify-content:center;align-items:center;font-size:12px;color:var(--muted);margin-top:8px;flex-wrap:wrap}
 </style>
 </head>
 <body>
 <header>
   <h1><img src="/mark.png" width="30" height="30" alt="" style="vertical-align:middle;border-radius:8px;margin-right:6px"> Orchestra<span>AI</span></h1>
   <nav id="nav">
-    <button data-t="spaces" class="on">Spaces</button>
+    <button data-t="assistant" class="on">Assistant</button>
+    <button data-t="spaces">Spaces</button>
     <button data-t="orchestrate">Orchestrate</button>
     <button data-t="autopilot">Autopilot</button>
     <button data-t="connections">Connections</button>
@@ -68,7 +93,25 @@ input.fb{flex:1;min-width:160px;padding:5px 8px}details summary{cursor:pointer;m
   <div id="pill">…</div>
 </header>
 <main>
-<section id="spaces" class="on">
+<section id="assistant" class="on">
+  <div class="asst" id="asst">
+    <div class="ashero">
+      <svg id="mascot" viewBox="0 0 20 25" shape-rendering="crispEdges" role="img" aria-label="OrchestraAI assistant"></svg>
+      <div class="ashint" id="asHint">Giao việc cho tôi bằng chat hoặc giọng nói.<br><span style="font-size:13px">Tôi có thể tự mở ứng dụng web và làm thay bạn, hoặc nhờ Copilot, Kiro… xử lý.</span></div>
+      <div class="aspill" id="asPill">
+        <button id="asPen" title="Type a request" aria-label="Type"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><i></i>
+        <button id="asMic" title="Speak a request" aria-label="Speak"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg></button>
+      </div>
+    </div>
+    <div class="aslog" id="asLog"></div>
+    <div class="asbar"><div class="row"><textarea id="asIn" placeholder="VD: Mở CRM, tìm khách hàng Acme và lấy email · Viết email cảm ơn khách hàng"></textarea>
+      <button class="b" id="asMic2" title="Speak">🎙</button><button class="b p" id="asSend">Gửi</button></div></div>
+    <div class="asopts"><label>Giọng nói <select id="asLang"><option value="vi-VN">Tiếng Việt</option><option value="en-US">English</option></select></label>
+      <label class="sw"><input type="checkbox" id="asSpeak"> Đọc câu trả lời</label><span id="asRouter"></span></div>
+  </div>
+</section>
+
+<section id="spaces">
   <div class="row"><h2 style="margin:0">Spaces</h2><span class="muted">Agent and app cards from <code>spaces/&lt;id&gt;/space.toml</code></span>
     <input id="sq" placeholder="Filter…" style="margin-left:auto"><button class="b" onclick="reload()">Rescan</button></div>
   <div id="spaceGrid" class="grid"></div>
@@ -426,12 +469,68 @@ async function saveAsRecipe(){const name=prompt('Recipe name (letters, digits, -
   if(p)for(const kv of p.split(',')){const [w,k]=kv.split('=').map(x=>x&&x.trim());if(w&&k&&task.includes(w)){task=task.split(w).join(`{${k}}`);params.push(k)}}
   try{await api('/api/autopilot/recipes',{method:'POST',body:{name,task,params,start_url:APR.start_url,brain:APR.brain,description:APR.task}});loadRecipes()}catch(e){alert(e.message)}}
 
+// ---------- Assistant ----------
+const MASCOT=['.........y','.........o','....oooooo','...opppppp','..opllpppp','..opdddddd','.oopdddddd','olopddeedd','olopddeedd','.oopdddddd',
+  '..opdddedd','..opddddee','..opdddddd','..oppppppp','...ooooooo','......oppp','....oooooo','...oppllpp','.oooppdddd','opppopdede','opppopdddd','.ooopppppp','....oooooo','....opo...','....ooo...'];
+(function drawMascot(){const col={o:'#2b1d63',p:'#8b5cf6',l:'#c4b0ff',d:'#1b1236',e:'#6ff2cf',y:'#facc15'};let out='';
+  MASCOT.forEach((h,y)=>{const row=h+[...h].reverse().join('');[...row].forEach((c,x)=>{if(c==='.')return;
+    const cls=c==='e'&&y>=7&&y<=8?'eye':c==='y'?'ant':c==='d'&&y>=5&&y<=12?'scr':'';out+=`<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="${col[c]}"${cls?` class="${cls}"`:''}/>`})});
+  $('#mascot').innerHTML=out})();
+let AS_HIST=[],AS_JOBS={},AS_POLL=null,AS_REC=null,AS_WAIT=null,AS_VOICE=false;
+const asMood=m=>{const a=$('#asst');a.classList.remove('m-listen','m-work');if(m)a.classList.add('m-'+m)};
+function asType(){$('#asst').classList.add('typing');$('#asIn').focus()}
+$('#asPen').onclick=asType;$('#asMic').onclick=()=>asListen();$('#asMic2').onclick=()=>asListen();$('#asSend').onclick=()=>asSend();
+$('#asIn').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();asSend()}});
+function asBubble(role,text,id){$('#asst').classList.add('chat');const d=document.createElement('div');d.className='bub '+(role==='user'?'u':'a');if(id)d.id=id;
+  d.innerHTML=`<div class="tx">${esc(text)}</div>`;$('#asLog').appendChild(d);d.scrollIntoView({block:'end',behavior:'smooth'});return d}
+function asSpeak(text){if(!($('#asSpeak').checked||AS_VOICE)||!window.speechSynthesis)return;speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(String(text).slice(0,600));u.lang=$('#asLang').value;speechSynthesis.speak(u)}
+function asListen(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){asBubble('assistant','Trình duyệt này không nhận giọng nói. Hãy dùng Chrome hoặc Edge, hoặc gõ yêu cầu.');return}
+  if(AS_REC){AS_REC.stop();return}
+  const r=new SR();r.lang=$('#asLang').value;r.interimResults=true;r.continuous=false;let final='';
+  r.onresult=e=>{let t='';for(const x of e.results){t+=x[0].transcript;if(x.isFinal)final=t}$('#asIn').value=t};
+  r.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted')asBubble('assistant','Không nghe được: '+e.error+(e.error==='not-allowed'?' (hãy cho phép micro)':''))};
+  r.onend=()=>{AS_REC=null;asMood(null);['asMic','asMic2'].forEach(i=>$('#'+i).classList.remove('rec'));const t=(final||$('#asIn').value).trim();if(t){AS_VOICE=true;asSend(t)}};
+  $('#asst').classList.add('typing');$('#asIn').value='';['asMic','asMic2'].forEach(i=>$('#'+i).classList.add('rec'));asMood('listen');AS_REC=r;r.start()}
+async function asSend(text){text=(text??$('#asIn').value).trim();if(!text)return;$('#asIn').value='';if(!arguments.length)AS_VOICE=false;
+  asBubble('user',text);AS_HIST.push({role:'user',text});
+  if(AS_WAIT){const w=AS_WAIT;AS_WAIT=null;try{await api(`/api/autopilot/runs/${w}/control`,{method:'POST',body:{action:'reply',text}});asPoll()}catch(e){asBubble('assistant',e.message)}return}
+  const b=asBubble('assistant','…');asMood('work');
+  try{const r=await api('/api/assistant',{method:'POST',body:{message:text,history:AS_HIST.slice(-8)}});
+    b.querySelector('.tx').textContent=r.text;AS_HIST.push({role:'assistant',text:r.text});asSpeak(r.text);
+    if(r.router)$('#asRouter').textContent='· định tuyến bởi '+r.router;
+    if(r.run_id){AS_JOBS[r.run_id]={kind:'run',el:b};b.insertAdjacentHTML('beforeend','<div class="job">Đang mở trình duyệt…</div>')}
+    if(r.task_id){AS_JOBS[r.task_id]={kind:'task',el:b};b.insertAdjacentHTML('beforeend','<div class="job">Đang lập kế hoạch…</div>')}
+    asPoll()}catch(e){b.querySelector('.tx').textContent='Lỗi: '+e.message}
+  if(!Object.keys(AS_JOBS).length)asMood(null)}
+async function asShot(id,n,img){try{const h={};if(TOKEN)h.Authorization='Bearer '+TOKEN;const r=await fetch(`/api/autopilot/runs/${id}/shot/${n}`,{headers:h});if(r.ok)img.src=URL.createObjectURL(await r.blob())}catch(e){}}
+async function asPoll(){clearTimeout(AS_POLL);
+  for(const [id,j] of Object.entries(AS_JOBS)){const box=j.el.querySelector('.job');
+    try{if(j.kind==='run'){const r=await api('/api/autopilot/runs/'+id);const last=r.steps[r.steps.length-1];let h='';
+        const fin=['done','failed','stopped'].includes(r.status);
+        h+=`<div><b>${esc({running:'Đang làm',starting:'Đang mở',paused:'Tạm dừng',awaiting_approval:'Chờ bạn duyệt',awaiting_input:'Cần bạn trả lời',done:'Xong',failed:'Không xong',stopped:'Đã dừng'}[r.status]||r.status)}</b> <span class="muted">· bước ${r.steps.length} · ${esc(r.brain)}</span></div>`;
+        if(last&&!fin)h+=`<div class="muted">${esc(last.action.action)}: ${esc(last.result).slice(0,160)}</div>`;
+        if(r.status==='awaiting_approval'&&r.pending)h+=`<div style="margin-top:6px">⚠ Agent muốn <b>${esc(r.pending.reason)}</b><div class="row" style="margin:6px 0 0"><button class="b p" onclick="asCtl('${id}',{action:'approve'})">Cho phép</button><button class="b" onclick="asCtl('${id}',{action:'deny',note:'user declined'})">Không</button></div></div>`;
+        if(r.status==='awaiting_input'&&r.question){h+=`<div style="margin-top:6px">❓ <b>${esc(r.question)}</b><div class="muted">Trả lời trong ô chat bên dưới.</div></div>`;if(AS_WAIT!==id){AS_WAIT=id;asSpeak(r.question)}}
+        if(!fin)h+=`<div class="row" style="margin:6px 0 0"><button class="b" onclick="asCtl('${id}',{action:'${r.status==='paused'?'resume':'pause'}'})">${r.status==='paused'?'Tiếp tục':'Tạm dừng'}</button><button class="b" onclick="asCtl('${id}',{action:'stop'})">Dừng</button></div>`;
+        if(fin){h+=`<div style="margin-top:6px">${esc(r.answer||r.error||'')}</div>`+(r.data&&Object.keys(r.data).length?`<pre style="margin-top:6px">${esc(JSON.stringify(r.data,null,2))}</pre>`:'');
+          delete AS_JOBS[id];if(AS_WAIT===id)AS_WAIT=null;AS_HIST.push({role:'assistant',text:r.answer||r.error||r.status});asSpeak(r.answer||r.error||'')}
+        h+=`<img alt="" onclick="document.querySelector('[data-t=autopilot]').click();apOpen('${id}')">`;box.innerHTML=h;
+        if(r.shots)asShot(id,r.shots,box.querySelector('img'))}
+      else{const t=await api('/api/tasks/'+id);const steps=Object.values(t.steps||{});const done=steps.filter(s=>s.status==='done').length;
+        let h=`<div><b>${esc({planning:'Đang lập kế hoạch',awaiting_approval:'Chờ duyệt kế hoạch',running:'Đang làm',paused:'Tạm dừng',done:'Xong',failed:'Không xong',cancelled:'Đã huỷ'}[t.status]||t.status)}</b> <span class="muted">· ${done}/${t.plan?t.plan.steps.length:'?'} bước</span> <a href="#" class="muted" onclick="document.querySelector('[data-t=orchestrate]').click();openTask('${id}');return false">chi tiết</a></div>`;
+        if(['done','failed','cancelled'].includes(t.status)){h+=`<div class="md" style="margin-top:6px;max-height:340px">${esc(t.answer||'(không có kết quả)')}</div>`;delete AS_JOBS[id];AS_HIST.push({role:'assistant',text:(t.answer||'').slice(0,600)});asSpeak(t.answer||'')}
+        box.innerHTML=h}}catch(e){box.textContent=e.message;delete AS_JOBS[id]}}
+  if(Object.keys(AS_JOBS).length){asMood('work');AS_POLL=setTimeout(asPoll,1200)}else asMood(null)}
+async function asCtl(id,body){try{await api(`/api/autopilot/runs/${id}/control`,{method:'POST',body});if(body.action==='stop'&&AS_WAIT===id)AS_WAIT=null;asPoll()}catch(e){alert(e.message)}}
+
 // ---------- Connections ----------
 let CONNS=[],LOGIN_POLL={};
-const AUTHL={subscription:'Subscription sign-in',api_key:'API key',microsoft:'Microsoft account',none:'Local'};
+const AUTHL={subscription:'Subscription sign-in',api_key:'API key',microsoft:'Microsoft Graph token',browser:'Microsoft 365 sign-in',none:'Local'};
 async function loadConns(){try{CONNS=await api('/api/connections')}catch(e){$('#connGrid').textContent=e.message;return}renderConns()}
 function renderConns(){
-  const order={subscription:0,api_key:1,microsoft:2,none:3};
+  const order={subscription:0,browser:1,api_key:2,microsoft:3,none:4};
   $('#connGrid').innerHTML=CONNS.slice().sort((a,b)=>(order[a.auth]-order[b.auth])||a.id.localeCompare(b.id)).map(c=>{
     const h=c.health,state=!c.enabled?'off':h?h.state:'unknown';
     const ls=c.login_session;
@@ -441,6 +540,15 @@ function renderConns(){
     const loginRow=c.login?`<div class="row" style="margin:6px 0 0"><button class="b ${state==='down'?'p':''}" onclick="signIn(${A(c.id)},false)">${state==='up'?'Sign in again':'Sign in'}</button>
         ${!c.login.terminal?`<button class="b" onclick="signIn(${A(c.id)},true)" title="Open a terminal window on this computer">Open in Terminal</button>`:''}
         <code class="muted" style="font-size:11px">${esc(c.login.command.join(' '))}</code></div>`:'';
+    const st=c.settings||{};
+    const kiroRow=c.kind==='kiro-cli'?`<details style="margin-top:6px" ${st.kiro_start_url?'':'open'}><summary class="muted" style="font-size:12px">Kiro Enterprise (IAM Identity Center)</summary>
+        <div class="row" style="margin:6px 0 0"><input id="ks-${esc(c.id)}" class="wide" placeholder="Start URL, e.g. https://d-xxxxxxxxxx.awsapps.com/start" value="${esc(st.kiro_start_url||'')}">
+        <input id="kr-${esc(c.id)}" style="width:120px" placeholder="us-east-1" value="${esc(st.kiro_region||'')}"><button class="b" onclick="saveKiro(${A(c.id)})">Save</button></div>
+        <div class="muted" style="font-size:12px">Your admin gives you the start URL and region. Then press Sign in: a link and a code appear here; open the link, sign in with your work account and approve.</div></details>`:'';
+    const copRow=c.kind==='copilot-teams'?`<div class="row" style="margin:6px 0 0"><select onchange="saveMode(${A(c.id)},this.value)">
+        <option value="" ${!st.mode?'selected':''}>Auto</option><option value="browser" ${st.mode==='browser'?'selected':''}>Through Teams Copilot (browser, no API)</option><option value="graph" ${st.mode==='graph'?'selected':''}>Microsoft Graph API (token)</option></select>
+        ${c.auth==='browser'?`<button class="b ${state==='down'?'p':''}" onclick="signIn(${A(c.id)},false)">${state==='up'?'Sign in again':'Sign in to Microsoft 365'}</button>`:''}</div>
+        ${c.auth==='browser'?'<div class="muted" style="font-size:12px">Uses the Copilot you have in Teams with your own licence: a hidden browser types the request into Copilot Chat and reads the answer. Sign in once; the session is kept.</div>':''}`:'';
     const sess=ls?`<div class="login"><div class="row" style="margin:0"><b style="font-size:12px">${ls.running?'Signing in…':ls.exit_code===0?'✓ Sign-in finished':'Sign-in ended'+(ls.exit_code!=null?` (exit ${ls.exit_code})`:'')}</b>
         ${ls.running?`<button class="b" style="margin-left:auto" onclick="cancelLogin(${A(c.id)})">Stop</button>`:''}</div>
         ${ls.urls.map(u=>`<a class="b p" href="${esc(u)}" target="_blank" rel="noopener" style="display:inline-block;margin:6px 6px 0 0">Open sign-in page ↗</a>`).join('')}
@@ -450,15 +558,19 @@ function renderConns(){
         <label class="sw" style="margin-left:auto" title="Use this agent"><input type="checkbox" ${c.enabled?'checked':''} onchange="setEnabled(${A(c.id)},this.checked)"> on</label></div>
       <div class="muted" style="font-size:12px">${esc(c.id)} · ${esc(c.kind)}</div>
       <div class="h-${state==='off'?'unknown':state}" style="font-size:13px;margin-top:6px">${state==='off'?'Turned off':state==='up'?'● Connected':state==='down'?'● Not connected':'● Unknown'}${h&&h.detail&&c.enabled?` <span class="muted">— ${esc(h.detail).slice(0,160)}</span>`:''}</div>
-      ${loginRow}${keyRow}${sess}</div>`}).join('');
+      ${kiroRow}${copRow}${loginRow}${keyRow}${sess}</div>`}).join('');
 }
 async function signIn(id,terminal){try{const r=await api(`/api/connections/${encodeURIComponent(id)}/login`,{method:'POST',body:{terminal}});
   if(r.terminal){alert(r.message+'\n\nFinish signing in there, then press Refresh.');return}
+  if(r.browser){alert(r.message);let n=0;const tick=async()=>{await loadConns();const c=CONNS.find(x=>x.id===id);if(n++<200&&c&&c.health&&/signing in/.test(c.health.detail))setTimeout(tick,3000)};setTimeout(tick,1500);return}
   pollLogin(id)}catch(e){alert(e.message)}}
 async function pollLogin(id){clearTimeout(LOGIN_POLL[id]);
   const s=await api(`/api/connections/${encodeURIComponent(id)}/login`).catch(()=>null);
   const c=CONNS.find(x=>x.id===id);if(c){c.login_session=s;renderConns()}
   if(s&&s.running)LOGIN_POLL[id]=setTimeout(()=>pollLogin(id),1000);else loadConns()}
+async function saveSettings(id,body){try{await api(`/api/connections/${encodeURIComponent(id)}/settings`,{method:'POST',body});await loadAgents();loadConns()}catch(e){alert(e.message)}}
+function saveKiro(id){const c=CONNS.find(x=>x.id===id)||{};saveSettings(id,{...(c.settings||{}),kiro_start_url:$('#ks-'+id).value.trim(),kiro_region:$('#kr-'+id).value.trim()})}
+function saveMode(id,mode){const c=CONNS.find(x=>x.id===id)||{};saveSettings(id,{...(c.settings||{}),mode})}
 async function sendCode(id){const v=$('#code-'+id).value.trim();if(!v)return;try{await api(`/api/connections/${encodeURIComponent(id)}/login/input`,{method:'POST',body:{text:v}});pollLogin(id)}catch(e){alert(e.message)}}
 async function cancelLogin(id){try{await api(`/api/connections/${encodeURIComponent(id)}/login/cancel`,{method:'POST'})}catch(e){alert(e.message)}setTimeout(()=>pollLogin(id),300)}
 async function saveKey(id){const el=$('#key-'+id);const v=el.value.trim();if(!v)return;

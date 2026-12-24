@@ -57,9 +57,20 @@ impl Agent for KiroAgent {
 
     async fn health(&self) -> Health {
         let p = self.program();
-        match which(&p) {
-            Some(path) => Health::up(format!("{} at {}", p, path.display())),
-            None => Health::down(format!("'{p}' not on PATH — install Kiro CLI (https://kiro.dev/cli)")),
+        let Some(path) = which(&p) else {
+            return Health::down(format!("'{p}' not on PATH — install Kiro CLI (https://kiro.dev/cli)"));
+        };
+        // `kiro-cli whoami` tells whether (and as whom) the CLI is signed in.
+        match run_capture(&p, &["whoami".to_string()], &self.cfg.env, None, None, std::time::Duration::from_secs(6)).await {
+            Ok(o) if o.success() => {
+                let who = strip_ansi(o.stdout.trim()).lines().map(str::trim).filter(|l| !l.is_empty()).take(2).collect::<Vec<_>>().join(" · ");
+                Health::up(if who.is_empty() { format!("{} at {}", p, path.display()) } else { format!("signed in: {who}") })
+            }
+            Ok(o) if !o.timed_out => Health::down(format!(
+                "not signed in ({}): Connections → Kiro → Sign in",
+                strip_ansi(if o.stderr.trim().is_empty() { o.stdout.trim() } else { o.stderr.trim() }).lines().next().unwrap_or("whoami failed")
+            )),
+            _ => Health::up(format!("{} at {} (sign-in not checked)", p, path.display())),
         }
     }
 

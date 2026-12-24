@@ -14,6 +14,7 @@
 //! * **MCP server** — Kiro (or any MCP client) uses the hub as tools ([`mcp`]).
 
 pub mod agents;
+pub mod assistant;
 pub mod autopilot;
 pub mod config;
 pub mod harness;

@@ -83,6 +83,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/connections/{id}/login", get(connection_login_get).post(connection_login_start))
         .route("/api/connections/{id}/login/input", post(connection_login_input))
         .route("/api/connections/{id}/login/cancel", post(connection_login_cancel))
+        .route("/api/connections/{id}/settings", post(connection_settings))
+        .route("/api/assistant", post(assistant_message))
         .route("/api/orchestrator", get(orch_status))
         .route("/api/orchestrator/start", post(orch_start))
         .route("/api/orchestrator/stop", post(orch_stop))
@@ -389,6 +391,23 @@ async fn connection_login_start(State(st): State<AppState>, Path(id): Path<Strin
     guard_admin(&st)?;
     let b = body.map(|Json(b)| b).unwrap_or_default();
     Ok(Json(st.hub.start_login(&id, b.terminal).await?))
+}
+
+async fn connection_settings(State(st): State<AppState>, Path(id): Path<String>, Json(b): Json<crate::hub::AgentSettings>) -> ApiResult<Value> {
+    guard_admin(&st)?;
+    let warnings = st.hub.set_settings(&id, b).await?;
+    Ok(Json(json!({"ok": true, "warnings": warnings})))
+}
+
+#[derive(Deserialize)]
+struct AssistantBody {
+    message: String,
+    #[serde(default)]
+    history: Vec<crate::assistant::Turn>,
+}
+
+async fn assistant_message(State(st): State<AppState>, Json(b): Json<AssistantBody>) -> ApiResult<Value> {
+    Ok(Json(st.hub.assistant(&b.message, &b.history).await?))
 }
 
 async fn connection_login_get(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {

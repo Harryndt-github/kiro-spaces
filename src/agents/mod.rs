@@ -4,6 +4,7 @@
 
 pub mod anthropic;
 pub mod copilot_teams;
+pub mod copilot_web;
 pub mod kiro;
 pub mod mcp_agent;
 pub mod openai;

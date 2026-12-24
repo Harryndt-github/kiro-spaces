@@ -327,6 +327,61 @@ Chạy ở đâu cũng được:
 
 ![Autopilot](docs/ui-autopilot.png)
 
+### Trợ lý: chat hoặc nói để giao việc
+
+Tab **Assistant** (mở mặc định) là một ô chat có linh vật: bấm ✎ để gõ hoặc bấm 🎙 để nói
+(Chrome/Edge; chọn Tiếng Việt hoặc English; tick "Đọc câu trả lời" để nghe trả lời). Mỗi
+yêu cầu được agent định tuyến (`autopilot.brain`, ví dụ Copilot hoặc Kiro) chuyển sang:
+
+- **trả lời ngay** (câu hỏi đơn giản);
+- **Autopilot**: tự mở ứng dụng web và làm (tìm, điền form, đọc dữ liệu…). Ảnh trình duyệt,
+  nút **Cho phép / Không** khi cần duyệt; nếu agent hỏi, bạn trả lời luôn trong ô chat;
+- **Điều phối**: viết, tóm tắt, code, phân tích… do các agent làm và gửi kết quả về chat.
+
+API: `POST /api/assistant {"message": "...", "history": [...]}`.
+
+Giọng nói dùng tính năng nhận giọng nói có sẵn của trình duyệt: Chrome gửi âm thanh lên
+máy chủ của Google, Edge lên Microsoft. Không muốn vậy thì chỉ dùng chat.
+
+![Assistant](docs/ui-assistant.png)
+
+### Kiro Enterprise và Copilot qua Teams (không cần API)
+
+**Kiro Enterprise (IAM Identity Center):** trong **Connections → Kiro**, nhập *Start URL*
+(`https://d-xxxxxxxxxx.awsapps.com/start`) và *Region* mà admin cung cấp, bấm **Save**
+rồi **Sign in**. OrchestraAI chạy
+`kiro-cli login --license pro --identity-provider <URL> --region <region> --use-device-flow`
+và hiện link kèm mã ngay trên trang: mở link, đăng nhập bằng tài khoản công ty, xác nhận.
+Trạng thái lấy từ `kiro-cli whoami`. Hoặc cấu hình sẵn:
+
+```toml
+[[agents]]
+id = "kiro"
+kind = "kiro-cli"
+kiro_start_url = "https://d-xxxxxxxxxx.awsapps.com/start"
+kiro_region = "us-east-1"
+```
+
+**Copilot qua Teams (chế độ browser):** không cần đăng ký app Azure hay Graph token.
+OrchestraAI mở Microsoft 365 Copilot Chat (`https://m365.cloud.microsoft/chat`, chính là
+Copilot trong Teams) trong một trình duyệt ẩn, gõ yêu cầu và đọc câu trả lời, dùng
+license Copilot của bạn. **Connections → Copilot → Sign in to Microsoft 365**: một cửa sổ
+trình duyệt mở ra, bạn đăng nhập (kể cả MFA) một lần, cửa sổ tự đóng khi Copilot sẵn
+sàng. Từ đó Copilot chạy ngầm. Khi không có Graph token thì chế độ này tự bật, hoặc chọn rõ:
+
+```toml
+[[agents]]
+id = "copilot-teams"
+kind = "copilot-teams"
+mode = "browser"        # "graph" để dùng Microsoft Graph API như trước
+# url = "https://m365.cloud.microsoft/chat"
+# headless = false      # muốn xem cửa sổ khi Copilot làm việc
+# response_selector = "..."  # nếu Microsoft đổi giao diện và câu trả lời bị lấy sai
+```
+
+Lưu ý: chế độ này phụ thuộc giao diện trang Copilot. Nếu Microsoft thay đổi giao diện, đặt
+`response_selector`. Hãy dùng đúng tài khoản và theo chính sách của công ty bạn.
+
 ### Kết nối (đăng nhập trong app)
 
 Tab **Connections** liệt kê mọi nhà cung cấp, trạng thái kết nối và cách đăng nhập:

@@ -27,8 +27,10 @@ pub enum AuthMethod {
     Subscription,
     /// An API key (saved in the console or from the environment).
     ApiKey,
-    /// Microsoft Entra ID token (Copilot).
+    /// Microsoft Entra ID token (Copilot through Graph).
     Microsoft,
+    /// A browser profile signed in to the provider's web app (Copilot chat).
+    Browser,
     /// Nothing to sign in to.
     None,
 }
@@ -57,7 +59,16 @@ pub fn login_spec(cfg: &AgentConfig) -> Option<LoginSpec> {
         "agy" | "antigravity" => (vec![program], true),
         "gemini" => (vec![program], true),
         "notebooklm-mcp" | "nlm" => (vec!["nlm", "login"], false),
-        "kiro-cli" | "kiro" => (vec![program, "login"], false),
+        "kiro-cli" | "kiro" => {
+            if let Some(url) = cfg.kiro_start_url.as_deref().filter(|u| !u.trim().is_empty()) {
+                // Kiro Enterprise / Pro: IAM Identity Center with a device code,
+                // so the sign-in link and code show up in the console.
+                let region = cfg.kiro_region.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| "us-east-1".into());
+                let command = vec![program.to_string(), "login".into(), "--license".into(), "pro".into(), "--identity-provider".into(), url.trim().to_string(), "--region".into(), region.trim().to_string(), "--use-device-flow".into()];
+                return Some(LoginSpec { command, terminal: false });
+            }
+            (vec![program, "login"], false)
+        }
         "gh" => (vec![program, "auth", "login", "--web"], false),
         _ => return None,
     };
@@ -67,6 +78,7 @@ pub fn login_spec(cfg: &AgentConfig) -> Option<LoginSpec> {
 pub fn auth_method(cfg: &AgentConfig) -> AuthMethod {
     match cfg.kind {
         AgentKind::Anthropic | AgentKind::Openai | AgentKind::Gemini => AuthMethod::ApiKey,
+        AgentKind::CopilotTeams if crate::agents::copilot_teams::uses_browser(cfg) => AuthMethod::Browser,
         AgentKind::CopilotTeams => AuthMethod::Microsoft,
         AgentKind::McpHttp if cfg.api_key_env.is_some() => AuthMethod::ApiKey,
         _ if login_spec(cfg).is_some() => AuthMethod::Subscription,
@@ -288,6 +300,18 @@ mod tests {
         assert_eq!(auth_method(&proc("claude")), AuthMethod::Subscription);
         assert_eq!(auth_method(&AgentConfig::new("c", AgentKind::Anthropic)), AuthMethod::ApiKey);
         assert_eq!(key_name(&AgentConfig::new("c", AgentKind::Gemini)).as_deref(), Some("GEMINI_API_KEY"));
+    }
+
+    #[test]
+    fn kiro_enterprise_signs_in_with_identity_center() {
+        let mut c = AgentConfig::new("kiro", AgentKind::KiroCli);
+        assert_eq!(login_spec(&c).unwrap().command, vec!["kiro-cli", "login"]);
+        c.kiro_start_url = Some("https://d-123.awsapps.com/start".into());
+        c.kiro_region = Some("eu-west-1".into());
+        assert_eq!(
+            login_spec(&c).unwrap().command,
+            vec!["kiro-cli", "login", "--license", "pro", "--identity-provider", "https://d-123.awsapps.com/start", "--region", "eu-west-1", "--use-device-flow"]
+        );
     }
 
     #[test]
