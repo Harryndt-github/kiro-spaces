@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
@@ -25,6 +25,8 @@ pub struct Cdp {
     tx: mpsc::UnboundedSender<Message>,
     pending: Pending,
     next: AtomicU64,
+    /// Protocol events (messages with a `method`), for every session.
+    events: broadcast::Sender<Value>,
 }
 
 impl Cdp {
@@ -46,6 +48,8 @@ impl Cdp {
             }
         });
         let p2 = pending.clone();
+        let (events, _) = broadcast::channel(256);
+        let ev = events.clone();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
@@ -58,6 +62,8 @@ impl Cdp {
                         };
                         let _ = tx.send(r);
                     }
+                } else if v.get("method").is_some() {
+                    let _ = ev.send(v);
                 }
             }
             // connection closed: fail everything still waiting
@@ -65,7 +71,7 @@ impl Cdp {
                 let _ = tx.send(Err(anyhow!("browser connection closed")));
             }
         });
-        Ok(Arc::new(Self { tx, pending, next: AtomicU64::new(1) }))
+        Ok(Arc::new(Self { tx, pending, next: AtomicU64::new(1), events }))
     }
 
     pub async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
@@ -235,7 +241,45 @@ impl Browser {
         let target = t["targetId"].as_str().context("targetId")?.to_string();
         let a = self.cdp.call("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?;
         let session = a["sessionId"].as_str().context("sessionId")?.to_string();
-        let page = Page { cdp: self.cdp.clone(), session, target };
+        let page = Page {
+            cdp: self.cdp.clone(),
+            session: session.clone(),
+            target,
+            allow_confirm: Arc::new(AtomicBool::new(false)),
+            dialogs: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        // Answer JavaScript dialogs, which otherwise block the page: alerts are
+        // accepted; confirm/prompt only when the current action was approved.
+        {
+            let mut rx = self.cdp.events.subscribe();
+            let cdp = self.cdp.clone();
+            let allow = page.allow_confirm.clone();
+            let log = page.dialogs.clone();
+            tokio::spawn(async move {
+                loop {
+                    let ev = match rx.recv().await {
+                        Ok(ev) => ev,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    };
+                    if ev["sessionId"].as_str() != Some(session.as_str()) {
+                        continue;
+                    }
+                    match ev["method"].as_str() {
+                        Some("Page.javascriptDialogOpening") => {
+                            let kind = ev.pointer("/params/type").and_then(Value::as_str).unwrap_or("alert").to_string();
+                            let msg: String = ev.pointer("/params/message").and_then(Value::as_str).unwrap_or("").chars().take(200).collect();
+                            let accept = kind == "alert" || allow.load(Ordering::SeqCst);
+                            let _ = cdp.call("Page.handleJavaScriptDialog", json!({"accept": accept}), Some(&session)).await;
+                            let what = if accept { "accepted" } else { "dismissed (ask the user if it must be confirmed)" };
+                            log.lock().unwrap().push(format!("the page showed a {kind} dialog \"{msg}\", {what}"));
+                        }
+                        Some("Inspector.detached") | Some("Target.detachedFromTarget") => break,
+                        _ => {}
+                    }
+                }
+            });
+        }
         page.call("Page.enable", json!({})).await?;
         page.call("Runtime.enable", json!({})).await?;
         if self.headless {
@@ -268,6 +312,8 @@ pub struct Page {
     cdp: Arc<Cdp>,
     session: String,
     target: String,
+    allow_confirm: Arc<AtomicBool>,
+    dialogs: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 fn key_info(key: &str) -> (String, String, i64, Option<&'static str>) {
@@ -370,6 +416,16 @@ impl Page {
         self.call("Input.dispatchKeyEvent", down).await?;
         self.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": name, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})).await?;
         Ok(())
+    }
+
+    /// Whether confirm()/prompt() dialogs opened from now on are accepted.
+    pub fn allow_confirm(&self, yes: bool) {
+        self.allow_confirm.store(yes, Ordering::SeqCst);
+    }
+
+    /// Dialogs shown since the last call.
+    pub fn take_dialogs(&self) -> Vec<String> {
+        std::mem::take(&mut *self.dialogs.lock().unwrap())
     }
 
     pub async fn close(&self) {

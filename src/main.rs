@@ -263,6 +263,17 @@ async fn dispatch(cmd: Cmd, hub: Arc<Hub>) -> Result<()> {
             eprintln!("OrchestraAI console: http://{bind}   MCP: http://{bind}/mcp");
             axum::serve(listener, app)
                 .with_graceful_shutdown(async {
+                    // Ctrl-C, or SIGTERM from `kill` / a service manager: shut down
+                    // cleanly so the Autopilot browser and Space apps are closed.
+                    #[cfg(unix)]
+                    {
+                        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+                        tokio::select! {
+                            _ = tokio::signal::ctrl_c() => {}
+                            _ = term.recv() => {}
+                        }
+                    }
+                    #[cfg(not(unix))]
                     let _ = tokio::signal::ctrl_c().await;
                 })
                 .await?;

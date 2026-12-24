@@ -286,7 +286,11 @@ tác JSON (`click`, `type`, `goto`, `select`, `press`, `scroll`, `extract`, `ask
   Stop, gửi chỉ dẫn mới giữa chừng, trả lời câu hỏi của agent.
 - **Duyệt thao tác rủi ro:** gõ mật khẩu hoặc số thẻ, bấm Thanh toán / Đặt hàng / Xóa /
   Gửi / Đăng nhập… luôn chờ bạn bấm **Allow** (tắt bằng `approve_sensitive = false`).
-- **Giới hạn tên miền:** `allowed_domains` chặn agent mở trang ngoài danh sách.
+  Gửi form đăng nhập (kể cả bằng Enter) hay form thanh toán cũng phải duyệt; hộp thoại
+  `confirm()` của trang chỉ được chấp nhận khi bạn đã duyệt thao tác đó. Run chờ bạn quá
+  `wait_timeout_secs` (mặc định 30 phút) sẽ tự dừng.
+- **Giới hạn tên miền:** `allowed_domains` chặn agent rời khỏi các trang trong danh sách
+  (kiểm tra sau mọi thao tác; lỡ ra ngoài thì tự quay lại).
 - **Đăng nhập một lần:** trình duyệt của Autopilot dùng profile riêng
   (`.kspaces/autopilot/profile`), nên trang nào bạn đã đăng nhập trong cửa sổ đó thì lần
   sau không phải đăng nhập lại. Hoặc dùng chính Chrome của bạn: mở Chrome với

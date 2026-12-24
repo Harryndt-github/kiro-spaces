@@ -333,19 +333,40 @@ fn risky_words() -> regex::Regex {
     .unwrap()
 }
 
+/// What submitting the form of element `el` would do, if that is risky:
+/// a login form (password field) or a form whose submit button reads like
+/// pay / order / delete / send.
+fn risky_form(obs: &Value, el: Option<&Value>) -> Option<String> {
+    let f = obs["forms"].get(el?.get("form")?.as_u64()? as usize)?;
+    let submit = f["submit"].as_str().unwrap_or("");
+    if f["password"].as_bool() == Some(true) {
+        return Some(format!("submit a login form{}", if submit.is_empty() { String::new() } else { format!(" (\"{submit}\")") }));
+    }
+    let action = f["action"].as_str().unwrap_or("");
+    (risky_words().is_match(submit) || risky_words().is_match(action)).then(|| format!("submit a form (\"{}\")", if submit.is_empty() { action } else { submit }))
+}
+
 /// Why `action` needs the user's OK on this page, if it does.
 pub fn sensitive(action: &Action, obs: &Value) -> Option<String> {
     let el = match action {
         Action::Click { id } | Action::Type { id, .. } | Action::Select { id, .. } => element(obs, *id),
+        Action::Press { .. } => obs["focused"].as_u64().and_then(|id| element(obs, id as u32)),
         _ => None,
     };
     let label = el
-        .map(|e| ["text", "label", "value", "name"].iter().filter_map(|k| e.get(*k).and_then(Value::as_str)).collect::<Vec<_>>().join(" "))
+        .map(|e| ["text", "label", "value", "name", "href"].iter().filter_map(|k| e.get(*k).and_then(Value::as_str)).collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
+    let is_submit = el.is_some_and(|e| {
+        let t = e["type"].as_str().unwrap_or("");
+        t == "submit" || t == "image" || (e["tag"] == "button" && e.get("form").is_some() && t != "button" && t != "reset")
+    });
     match action {
         Action::Type { .. } if el.and_then(|e| e["type"].as_str()) == Some("password") => Some("type into a password field".into()),
         Action::Type { text, .. } if regex::Regex::new(r"\b(?:\d[ -]?){13,19}\b").unwrap().is_match(text) => Some("type what looks like a card number".into()),
+        Action::Type { submit: true, .. } => risky_form(obs, el),
+        Action::Press { key } if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") => risky_form(obs, el),
         Action::Click { .. } if risky_words().is_match(&label) => Some(format!("click \"{}\"", label.trim())),
+        Action::Click { .. } if is_submit => risky_form(obs, el),
         _ => None,
     }
 }
@@ -562,7 +583,8 @@ impl Autopilot {
         anyhow::ensure!(!opts.task.trim().is_empty(), "task is empty");
         anyhow::ensure!(self.registry.get(&brain).await.is_some(), "brain agent '{brain}' is not registered (enable it on the Connections page)");
         if let Some(u) = &opts.start_url {
-            anyhow::ensure!(domain_allowed(u, &self.cfg.allowed_domains), "{u} is outside autopilot.allowed_domains");
+            let u = normalize_url(u);
+            anyhow::ensure!(domain_allowed(&u, &self.cfg.allowed_domains), "{u} is outside autopilot.allowed_domains");
         }
         let run = Arc::new(RwLock::new(Run {
             id: Uuid::new_v4(),
@@ -665,9 +687,11 @@ impl Autopilot {
         }
     }
 
-    /// Wait for the user's decision (approve / deny / reply).
+    /// Wait for the user's decision (approve / deny / reply); the run stops
+    /// after `autopilot.wait_timeout_secs` without one.
     async fn decision(&self, run: &SharedRun) -> Result<Decision> {
         let control = run.read().await.control.clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(self.cfg.wait_timeout_secs.max(1));
         loop {
             let notified = control.notify.notified();
             tokio::pin!(notified);
@@ -682,7 +706,16 @@ impl Autopilot {
                     return Ok(d);
                 }
             }
-            notified.await;
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                let mut r = run.write().await;
+                r.status = RunStatus::Stopped;
+                let mins = self.cfg.wait_timeout_secs.div_ceil(60);
+                let msg = format!("no answer from you within {mins} min, so the run stopped");
+                r.error = Some(msg.clone());
+                r.pending = None;
+                r.question = None;
+                bail!(msg);
+            }
         }
     }
 
@@ -832,6 +865,7 @@ impl Autopilot {
                 }
                 _ => {}
             }
+            let mut approved = false;
             if self.cfg.approve_sensitive {
                 if let Some(reason) = sensitive(&action, &obs) {
                     let target = match &action {
@@ -853,16 +887,37 @@ impl Autopilot {
                         self.record(run, &thought, aval, Err(anyhow!(msg)), &url).await;
                         continue;
                     }
+                    approved = true;
                     self.checkpoint(run).await?;
                 }
             }
-            let result = self.execute(run, page, &action, &obs).await;
+            let result = self.execute_checked(run, page, &action, &obs, approved).await;
             self.record(run, &thought, aval, result, &url).await;
         }
         let mut r = run.write().await;
         r.status = RunStatus::Failed;
         r.error = Some(format!("step limit reached ({max}); raise max_steps or give more precise instructions"));
         Ok(())
+    }
+
+    /// Run an action, then enforce the domain allowlist on wherever the page
+    /// ended up and report any JavaScript dialog it opened.
+    async fn execute_checked(&self, run: &SharedRun, page: &Page, action: &Action, obs: &Value, approved: bool) -> Result<String> {
+        let before = page.url().await;
+        // confirm() dialogs are accepted only for an action the user approved
+        page.allow_confirm(approved || !self.cfg.approve_sensitive);
+        let mut result = self.execute(run, page, action, obs).await;
+        let dialogs = page.take_dialogs();
+        let after = page.url().await;
+        if after != before && !domain_allowed(&after, &self.cfg.allowed_domains) {
+            let _ = page.goto(&before).await;
+            result = Err(anyhow!("that led outside the allowed domains ({after}); went back"));
+        }
+        if !dialogs.is_empty() {
+            let note = dialogs.join("; ");
+            result = result.map(|r| format!("{r}; {note}")).map_err(|e| anyhow!("{e:#}; {note}"));
+        }
+        result
     }
 
     async fn locate(page: &Page, id: u32) -> Result<(f64, f64)> {
@@ -894,15 +949,7 @@ impl Autopilot {
                 page.click_at(x, y).await?;
                 page.wait_ready(Duration::from_secs(8)).await;
                 let after = page.url().await;
-                let nav = if after != before {
-                    if !domain_allowed(&after, &self.cfg.allowed_domains) {
-                        page.goto(&before).await?;
-                        bail!("that link leads outside the allowed domains ({after}); went back");
-                    }
-                    format!(" → now at {after}")
-                } else {
-                    String::new()
-                };
+                let nav = if after != before { format!(" → now at {after}") } else { String::new() };
                 Ok(format!("clicked [{id}] {}{nav}", what(id)))
             }
             Action::Type { id, text, submit } => {
@@ -1000,6 +1047,30 @@ mod tests {
         assert!(sensitive(&Action::Click { id: 3 }, &obs).is_none());
         assert!(sensitive(&Action::Click { id: 4 }, &obs).is_some());
         assert!(sensitive(&Action::Type { id: 9, text: "4111 1111 1111 1111".into(), submit: false }, &obs).is_some());
+    }
+
+    #[test]
+    fn flags_risky_form_submissions() {
+        let obs = json!({
+            "forms": [{"password": true, "submit": "Sign in", "action": "/login"}, {"password": false, "submit": "Search", "action": "/search"}, {"password": false, "submit": "", "action": "/cart/checkout"}],
+            "focused": 2,
+            "elements": [
+                {"id": 1, "tag": "input", "type": "email", "form": 0},
+                {"id": 2, "tag": "input", "type": "text", "form": 1},
+                {"id": 3, "tag": "button", "form": 0},
+                {"id": 4, "tag": "input", "type": "text", "form": 2},
+                {"id": 5, "tag": "button", "label": "Delete", "form": 1},
+            ]});
+        assert!(sensitive(&Action::Type { id: 1, text: "me@x.io".into(), submit: true }, &obs).unwrap().contains("login form"));
+        assert!(sensitive(&Action::Type { id: 1, text: "me@x.io".into(), submit: false }, &obs).is_none());
+        assert!(sensitive(&Action::Type { id: 2, text: "kettle".into(), submit: true }, &obs).is_none(), "search is fine");
+        assert!(sensitive(&Action::Click { id: 3 }, &obs).unwrap().contains("Sign in"), "icon-only submit of a login form");
+        assert!(sensitive(&Action::Type { id: 4, text: "1".into(), submit: true }, &obs).unwrap().contains("checkout"));
+        assert!(sensitive(&Action::Press { key: "Enter".into() }, &obs).is_none(), "focused search box");
+        let mut o2 = obs.clone();
+        o2["focused"] = json!(1);
+        assert!(sensitive(&Action::Press { key: "Enter".into() }, &o2).is_some(), "Enter in the login form");
+        assert!(sensitive(&Action::Click { id: 5 }, &obs).is_some(), "aria-label only button");
     }
 
     #[test]

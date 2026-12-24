@@ -909,3 +909,52 @@ args = ["{}"]
     assert!(e.is_err());
     hub.shutdown().await;
 }
+
+#[tokio::test]
+async fn autopilot_driver_answers_dialogs_and_runs_time_out_without_an_answer() {
+    use kiro_spaces::autopilot::cdp::{find_chrome, Browser, LaunchOptions};
+    use kiro_spaces::autopilot::{RunStatus, StartRun};
+    if find_chrome().is_none() {
+        eprintln!("skipping: no Chrome/Chromium on this machine");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let b = Browser::start(&LaunchOptions { headless: true, user_data_dir: d.path().join("profile"), width: 800, height: 600, ..Default::default() }).await.unwrap();
+    let page = b.new_page().await.unwrap();
+    page.goto("data:text/html,<button id=b style='width:200px;height:80px' onclick=\"alert('hi');document.title=confirm('Really delete?')?'yes':'no'\">x</button>").await.unwrap();
+    let click = || async {
+        page.click_at(100.0, 40.0).await.unwrap();
+        for _ in 0..50 {
+            let t = page.eval("document.title").await.unwrap();
+            if t == "yes" || t == "no" {
+                return t;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("dialogs were not answered");
+    };
+    page.allow_confirm(false);
+    assert_eq!(click().await, "no", "unapproved confirm() is dismissed");
+    let log = page.take_dialogs();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].contains("alert") && log[0].contains("accepted"));
+    assert!(log[1].contains("Really delete?") && log[1].contains("dismissed"));
+    page.allow_confirm(true);
+    assert_eq!(click().await, "yes", "approved confirm() is accepted");
+    page.close().await;
+    b.close().await;
+
+    // a run that waits for an answer stops after wait_timeout_secs
+    set_env();
+    let (mock, _m) = start_mock().await;
+    let shop = start_shop().await;
+    let brain = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/autopilot_brain.py");
+    let extra = format!("\n[autopilot]\nbrain = \"shopper\"\nheadless = true\nwait_timeout_secs = 2\n\n[[agents]]\nid = \"shopper\"\nkind = \"process\"\ncommand = \"python3\"\nargs = [\"{}\"]\n", brain.display());
+    let text = config(d.path(), &mock, &extra).replace(&format!("endpoint = \"{mock}/v1\""), "endpoint = \"http://127.0.0.1:9/v1\"");
+    let hub = hub_with(d.path(), &text).await;
+    let run = hub.autopilot_start(StartRun { task: "Buy the steel kettle".into(), start_url: Some(format!("{shop}/")), ..Default::default() }).await.unwrap();
+    let r = hub.autopilot.wait(&run, Duration::from_secs(60)).await;
+    assert_eq!(r.status, RunStatus::Stopped, "{:?} {:#?}", r.error, r.steps);
+    assert!(r.error.as_deref().unwrap_or("").contains("no answer from you"), "{:?}", r.error);
+    hub.shutdown().await;
+}

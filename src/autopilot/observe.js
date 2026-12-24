@@ -11,6 +11,8 @@
     return '';
   };
   const out = [];
+  const forms = [];
+  const formIndex = f => { let i = forms.findIndex(x => x.el === f); if (i < 0) { i = forms.length; forms.push({ el: f }); } return i; };
   let n = 0;
   for (const e of document.querySelectorAll(sel)) {
     if (out.length >= MAX) break;
@@ -37,11 +39,21 @@
     if (e.disabled) o.disabled = true;
     if (tag === 'a') { const h = e.getAttribute('href'); if (h && !h.startsWith('javascript')) o.href = h.slice(0, 120); }
     if (!inView) o.offscreen = true;
+    const f = e.form || e.closest('form');
+    if (f) o.form = formIndex(f);
     out.push(o);
   }
   const text = clean(document.body ? document.body.innerText : '').slice(0, 5000);
+  const formInfo = forms.map(({ el }) => ({
+    password: !!el.querySelector('input[type=password]'),
+    submit: [...el.querySelectorAll('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]')]
+      .map(b => clean(b.innerText || b.value || b.getAttribute('aria-label') || b.title || '')).filter(Boolean).join(' / ').slice(0, 120),
+    action: (el.getAttribute('action') || '').slice(0, 120),
+  }));
+  const act = document.activeElement;
+  const focused = act && act.getAttribute && act.getAttribute('data-ks') ? +act.getAttribute('data-ks') : null;
   return {
-    url: location.href, title: document.title, elements: out, text,
+    url: location.href, title: document.title, elements: out, text, forms: formInfo, focused,
     scroll: { y: Math.round(scrollY), max: Math.max(0, Math.round(document.documentElement.scrollHeight - vh)) },
   };
 })()

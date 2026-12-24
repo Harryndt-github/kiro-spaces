@@ -208,6 +208,8 @@ pub struct AutopilotConfig {
     pub allowed_domains: Vec<String>,
     pub width: u32,
     pub height: u32,
+    /// A run waiting for your approval or answer stops after this long.
+    pub wait_timeout_secs: u64,
     /// Saved automations callable like an API.
     pub recipes: Vec<Recipe>,
 }
@@ -225,6 +227,7 @@ impl Default for AutopilotConfig {
             allowed_domains: vec![],
             width: 1280,
             height: 800,
+            wait_timeout_secs: 1800,
             recipes: vec![],
         }
     }
