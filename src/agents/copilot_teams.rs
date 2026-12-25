@@ -46,7 +46,7 @@ pub struct CopilotTeamsAgent {
 /// Whether this Copilot agent drives the chat page in a browser (no Graph token).
 pub fn uses_browser(cfg: &AgentConfig) -> bool {
     match cfg.mode.as_deref() {
-        Some("browser") => true,
+        Some("browser" | "teams") => true,
         Some(_) => false,
         None => {
             let env = cfg.token_env.clone().unwrap_or_else(|| "MS_GRAPH_TOKEN".into());
@@ -157,6 +157,8 @@ impl Agent for CopilotTeamsAgent {
                 Health::down("signing in: finish in the browser window that opened")
             } else if w.signed_in() {
                 Health::up(format!("signed in through the browser ({})", w.url()))
+            } else if let Some(e) = w.last_error() {
+                Health::down(e)
             } else {
                 Health::down("not signed in: Connections → Copilot → Sign in (Microsoft 365 account)")
             };

@@ -1048,3 +1048,52 @@ async fn copilot_through_the_teams_chat_page_and_the_assistant_routes_messages()
     assert!(hub.task(r["task_id"].as_str().unwrap()).await.is_some());
     hub.shutdown().await;
 }
+
+/// Copilot inside Teams: the chat is a cross-site iframe that opens from the
+/// navigation, next to a message box for a person that must stay untouched.
+#[tokio::test]
+async fn copilot_app_in_teams_is_used_without_touching_other_chats() {
+    use axum::response::Html;
+    use kiro_spaces::agents::{AgentRequest, HealthState};
+    if kiro_spaces::autopilot::cdp::find_chrome().is_none() {
+        eprintln!("skipping: no Chrome/Chromium on this machine");
+        return;
+    }
+    set_env();
+    let copilot = Html(
+        r#"<!doctype html><html><body><button id="new">New</button><div id="log">My earlier conversation</div>
+<div id="box" contenteditable="true" role="textbox" aria-label="Message Copilot" style="width:300px;height:40px"></div><p>AI-generated content may be incorrect</p>
+<script>
+const box = document.getElementById('box'), log = document.getElementById('log'); let fresh = false;
+document.getElementById('new').onclick = () => { log.textContent = ''; fresh = true; };
+box.addEventListener('keydown', e => { if (e.key !== 'Enter') return; e.preventDefault();
+  const q = box.innerText; box.innerText = ''; const a = document.createElement('p'), m = document.createElement('p');
+  m.textContent = q; log.append(m, a); setTimeout(() => a.textContent = (fresh ? 'new chat' : 'OLD CHAT') + ', got ' + q.length, 700); });
+</script></body></html>"#,
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let touched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let t2 = touched.clone();
+    // 127.0.0.1 and localhost are different sites, so the iframe gets its own process
+    let teams = Html(format!(
+        r#"<!doctype html><html><body style="margin:0"><button aria-label="Copilot" onclick="document.getElementById('app').innerHTML='<iframe src=http://localhost:{port}/copilot style=&quot;margin:60px 0 0 200px;width:600px;height:400px&quot;></iframe>'">C</button>
+<div id="app"></div><div contenteditable="true" role="textbox" aria-label="Type a message to Lan" style="width:300px;height:40px" oninput="fetch('/touched')" onfocus="fetch('/touched')"></div></body></html>"#
+    ));
+    let app = Router::new()
+        .route("/teams", get(move || async move { teams }))
+        .route("/copilot", get(move || async move { copilot }))
+        .route("/touched", get(move || async move { t2.fetch_add(1, std::sync::atomic::Ordering::SeqCst); "" }));
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let d = tempfile::tempdir().unwrap();
+    let (mock, _m) = start_mock().await;
+    let extra = format!("\n[[agents]]\nid = \"cop-teams\"\nkind = \"copilot-teams\"\nmode = \"teams\"\nurl = \"http://127.0.0.1:{port}/teams\"\n");
+    let text = config(d.path(), &mock, &extra).replace(&format!("endpoint = \"{mock}/v1\""), "endpoint = \"http://127.0.0.1:9/v1\"");
+    let hub = hub_with(d.path(), &text).await;
+    let r = hub.registry.invoke("cop-teams", AgentRequest::text("Summarise the Q3 report")).await.unwrap();
+    assert_eq!(r.output, "new chat, got 23");
+    assert_eq!(touched.load(std::sync::atomic::Ordering::SeqCst), 0, "the chat with a person was touched");
+    assert_eq!(hub.registry.get("cop-teams").await.unwrap().health().await.state, HealthState::Up);
+    hub.shutdown().await;
+}

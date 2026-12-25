@@ -5,6 +5,12 @@
 //! user signs in once from Connections (a visible window opens) and the
 //! profile keeps the session, like a normal browser.
 //!
+//! `mode = "teams"` uses the Copilot app inside Teams on the web instead, for
+//! organisations that offer Copilot in Teams but not the Copilot Chat page.
+//! Teams also holds chats with people, so there the driver types only into a
+//! message box that belongs to Copilot. When the organisation has turned
+//! Copilot off on the chosen surface, the driver reports that and stops.
+//!
 //! No app registration, admin consent or token is needed: it uses the user's
 //! own Copilot licence exactly as they do in Teams. The flip side is that it
 //! depends on the chat page's layout; `response_selector` overrides the
@@ -19,22 +25,45 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::autopilot::cdp::{find_chrome, Browser, LaunchOptions, Page};
+use crate::autopilot::cdp::{find_chrome, Browser, Frame, LaunchOptions, Page};
 use crate::config::AgentConfig;
 
 pub const DEFAULT_COPILOT_URL: &str = "https://m365.cloud.microsoft/chat";
+pub const DEFAULT_TEAMS_URL: &str = "https://teams.microsoft.com/v2/";
 
-/// Finds the message box, focuses it and returns its centre.
+/// Finds the message box without touching it (it may be a chat with a person).
 const COMPOSER_JS: &str = r#"(() => {
   const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
     return r.width > 20 && r.height > 10 && s.visibility !== 'hidden' && s.display !== 'none' && !e.disabled && !e.readOnly; };
   const c = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')].filter(vis);
   if (!c.length) return null;
   const e = c[c.length - 1];
-  e.scrollIntoView({ block: 'center' }); e.focus();
   const r = e.getBoundingClientRect();
-  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  const label = [e.getAttribute('aria-label'), e.getAttribute('placeholder'), e.getAttribute('aria-placeholder'), e.getAttribute('data-placeholder')].filter(Boolean).join(' ');
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2, label };
 })()"#;
+
+/// Opens the Copilot app from the Teams navigation; true when it was found.
+const OPEN_IN_TEAMS_JS: &str = r#"(() => {
+  const ok = t => { t = (t || '').trim(); return t.length < 40 && /^((microsoft 365|m365)\s+)?copilot\b/i.test(t); };
+  const e = [...document.querySelectorAll('button, a, [role="button"], [role="link"], [role="treeitem"], [role="tab"]')]
+    .find(e => e.getBoundingClientRect().width > 0 && (ok(e.getAttribute('aria-label')) || ok(e.innerText)));
+  if (!e) return false;
+  e.click(); return true;
+})()"#;
+
+/// Starts a new conversation, so prompts never land in one of the user's own.
+const NEW_CHAT_JS: &str = r#"(() => {
+  const names = ['new', 'new chat', 'new conversation', 'mới', 'trò chuyện mới', 'cuộc trò chuyện mới', 'đoạn chat mới'];
+  const e = [...document.querySelectorAll('button, a, [role="button"], [role="link"], [role="menuitem"], [role="treeitem"]')]
+    .find(e => e.getBoundingClientRect().width > 0 && [e.getAttribute('aria-label'), e.innerText].some(t => names.includes((t || '').trim().toLowerCase())));
+  if (!e) return false;
+  e.click(); return true;
+})()"#;
+
+/// Whether the keyboard is in this frame's message box.
+const FOCUSED_JS: &str = r#"(() => { const a = document.activeElement;
+  return document.hasFocus() && !!a && (a.tagName === 'TEXTAREA' || a.isContentEditable || a.getAttribute('role') === 'textbox'); })()"#;
 
 /// Whether the page shows a "stop generating" control (the answer is still streaming).
 const BUSY_JS: &str = r#"(() => [...document.querySelectorAll('button, [role="button"]')].some(b => {
@@ -46,6 +75,48 @@ const BUSY_JS: &str = r#"(() => [...document.querySelectorAll('button, [role="bu
 fn sign_in_page(url: &str) -> bool {
     ["login.microsoftonline.com", "login.live.com", "login.microsoft.com", "/login"].iter().any(|h| url.contains(h))
 }
+
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
+    rest.split(['/', '?', '#']).next().unwrap_or("").split(':').next().unwrap_or("")
+}
+
+/// Hosts that serve the Copilot chat itself (not Teams).
+fn copilot_host(url: &str) -> bool {
+    let h = host(url);
+    ["m365.cloud.microsoft", "copilot.cloud.microsoft", "copilot.microsoft.com", "m365copilot.com"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
+}
+
+/// The page Microsoft shows when an organisation has turned Copilot Chat off.
+fn blocked_page(url: &str) -> bool {
+    copilot_host(url) && url.split(['?', '#']).next().unwrap_or("").ends_with("/chat/blocked")
+}
+
+/// In Teams, a message box may be typed into only when it is Copilot's: it is
+/// in a Copilot frame or says so. Anything else could be a chat with a person.
+fn may_type(teams: bool, frame_url: &str, label: &str) -> bool {
+    !teams || copilot_host(frame_url) || label.to_lowercase().contains("copilot")
+}
+
+/// Drop what the chat page shows below an answer (message box, disclaimer).
+fn strip_footer(text: &str) -> &str {
+    let mut t = text.trim_end();
+    loop {
+        let start = t.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line = t[start..].trim().to_lowercase();
+        let footer = line.is_empty()
+            || line.starts_with("message copilot")
+            || line.starts_with("ai-generated content may be incorrect")
+            || line.contains("do ai tạo có thể không chính xác")
+            || ["copy", "sao chép", "auto", "tự động"].contains(&line.as_str());
+        if !footer || t.is_empty() {
+            return t;
+        }
+        t = t[..start].trim_end();
+    }
+}
+
+const TURNED_OFF: &str = "your organization has turned Copilot Chat off here";
 
 /// The part of `after` that is Copilot's answer to `prompt`: what follows the
 /// last echo of the prompt, or else what was not on the page before.
@@ -68,7 +139,9 @@ pub fn answer_from(before: &str, after: &str, prompt: &str) -> String {
 }
 
 pub struct CopilotWeb {
-    url: String,
+    /// Page to open, and whether it is Teams (`mode = "teams"`).
+    target: std::sync::Mutex<(String, bool)>,
+    last_error: std::sync::Mutex<Option<String>>,
     profile: PathBuf,
     headless: bool,
     chrome_path: Option<PathBuf>,
@@ -86,10 +159,14 @@ impl CopilotWeb {
     pub fn shared(cfg: &AgentConfig) -> Arc<Self> {
         let profile = cfg.profile_dir.clone().unwrap_or_else(|| PathBuf::from(".kspaces/copilot/profile"));
         let mut map = SHARED.get_or_init(Default::default).lock().unwrap();
-        map.entry(profile.clone())
+        let teams = cfg.mode.as_deref() == Some("teams");
+        let target = (cfg.url.clone().unwrap_or_else(|| if teams { DEFAULT_TEAMS_URL } else { DEFAULT_COPILOT_URL }.into()), teams);
+        let web = map
+            .entry(profile.clone())
             .or_insert_with(|| {
                 Arc::new(Self {
-                    url: cfg.url.clone().unwrap_or_else(|| DEFAULT_COPILOT_URL.into()),
+                    target: std::sync::Mutex::new(target.clone()),
+                    last_error: std::sync::Mutex::new(None),
                     profile,
                     headless: cfg.headless.unwrap_or(true),
                     chrome_path: cfg.command.clone().map(PathBuf::from),
@@ -100,7 +177,25 @@ impl CopilotWeb {
                     login_running: false.into(),
                 })
             })
-            .clone()
+            .clone();
+        // the mode can change from the Connections page
+        let mut t = web.target.lock().unwrap();
+        if *t != target {
+            *t = target;
+            web.set_signed_in(false);
+            *web.last_error.lock().unwrap() = None;
+        }
+        drop(t);
+        web
+    }
+
+    /// Why the last sign-in did not work.
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap().clone()
+    }
+
+    fn teams(&self) -> bool {
+        self.target.lock().unwrap().1
     }
 
     fn marker(&self) -> PathBuf {
@@ -117,8 +212,8 @@ impl CopilotWeb {
         self.login_running.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub fn url(&self) -> &str {
-        &self.url
+    pub fn url(&self) -> String {
+        self.target.lock().unwrap().0.clone()
     }
 
     fn set_signed_in(&self, yes: bool) {
@@ -167,18 +262,41 @@ impl CopilotWeb {
                 let _ = page.call("Network.setUserAgentOverride", json!({"userAgent": ua.replace("HeadlessChrome", "Chrome")})).await;
             }
         }
-        page.goto(&self.url).await?;
+        page.track_frames().await?;
+        page.goto(&self.url()).await?;
         Ok(page)
     }
 
-    async fn composer(page: &Page, wait: Duration, signing_in: bool) -> Result<Option<(f64, f64)>> {
+    /// Wait for Copilot's message box: its frame and position in the page.
+    async fn composer(&self, page: &Page, wait: Duration, signing_in: bool) -> Result<Option<(Frame, f64, f64)>> {
         let start = Instant::now();
+        let teams = self.teams();
+        let mut opened: Option<Instant> = None;
         loop {
             let url = page.url().await;
             if !sign_in_page(&url) {
-                if let Ok(v) = page.eval(COMPOSER_JS).await {
+                let frames = page.frames().await;
+                if frames.iter().any(|f| blocked_page(&f.url)) {
+                    self.set_signed_in(false);
+                    if teams {
+                        bail!("{TURNED_OFF} (Copilot in Teams on the web)");
+                    }
+                    bail!("{TURNED_OFF} (the Copilot Chat page). If you have Copilot in Teams, choose \"Copilot app in Teams\" in Connections");
+                }
+                for f in &frames {
+                    let Ok(v) = page.eval_in(f, COMPOSER_JS).await else { continue };
                     if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
-                        return Ok(Some((x, y)));
+                        if may_type(teams, &f.url, v["label"].as_str().unwrap_or("")) {
+                            return Ok(Some((f.clone(), x + f.offset.0, y + f.offset.1)));
+                        }
+                    }
+                }
+                // Teams opens on its last view: go to the Copilot app
+                if teams && opened.is_none_or(|t| t.elapsed() > Duration::from_secs(8)) {
+                    if let Some(top) = frames.iter().find(|f| f.top) {
+                        if page.eval_in(top, OPEN_IN_TEAMS_JS).await.is_ok_and(|v| v == true) {
+                            opened = Some(Instant::now());
+                        }
                     }
                 }
             }
@@ -190,7 +308,7 @@ impl CopilotWeb {
         }
     }
 
-    async fn page_text(&self, page: &Page) -> String {
+    async fn page_text(&self, page: &Page, frame: &Frame) -> String {
         let js = match &self.selector {
             Some(sel) => format!(
                 "(() => {{ const m = document.querySelectorAll({}); return m.length ? m[m.length - 1].innerText : ''; }})()",
@@ -198,7 +316,7 @@ impl CopilotWeb {
             ),
             None => "document.body ? document.body.innerText : ''".to_string(),
         };
-        page.eval(&js).await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+        page.eval_in(frame, &js).await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
     }
 
     /// Send one prompt and return Copilot's answer.
@@ -211,15 +329,26 @@ impl CopilotWeb {
     }
 
     async fn ask_on(&self, page: &Page, prompt: &str) -> Result<String> {
-        let Some((x, y)) = Self::composer(page, Duration::from_secs(30), false).await? else {
+        let wait = Duration::from_secs(if self.teams() { 60 } else { 30 }); // Teams loads slowly
+        let Some((frame, ..)) = self.composer(page, wait, false).await? else {
             if sign_in_page(&page.url().await) {
                 self.set_signed_in(false);
                 bail!("Copilot is not signed in: open Connections → Copilot → Sign in and sign in with your Microsoft 365 account");
             }
-            bail!("Copilot chat did not load at {} (no message box found)", self.url);
+            bail!("Copilot chat did not load at {} (no Copilot message box found)", self.url());
         };
-        let before = self.page_text(page).await;
+        // a new conversation, then its message box (the page may have redrawn)
+        if page.eval_in(&frame, NEW_CHAT_JS).await.is_ok_and(|v| v == true) {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        let Some((frame, x, y)) = self.composer(page, Duration::from_secs(15), false).await? else {
+            bail!("Copilot's message box went away after starting a new conversation");
+        };
+        let before = self.page_text(page, &frame).await;
         page.click_at(x, y).await?;
+        if page.eval_in(&frame, FOCUSED_JS).await? != true {
+            bail!("could not focus Copilot's message box, so nothing was typed");
+        }
         page.insert_text(prompt).await?;
         tokio::time::sleep(Duration::from_millis(200)).await;
         page.press("Enter").await?;
@@ -228,9 +357,9 @@ impl CopilotWeb {
         let (mut last, mut stable) = (String::new(), 0);
         loop {
             tokio::time::sleep(Duration::from_millis(1000)).await;
-            let text = self.page_text(page).await;
-            let answer = if self.selector.is_some() { text.trim().to_string() } else { answer_from(&before, &text, prompt) };
-            let busy = page.eval(BUSY_JS).await.ok().and_then(|v| v.as_bool()).unwrap_or(false);
+            let text = self.page_text(page, &frame).await;
+            let answer = if self.selector.is_some() { text.trim().to_string() } else { strip_footer(&answer_from(&before, &text, prompt)).to_string() };
+            let busy = page.eval_in(&frame, BUSY_JS).await.ok().and_then(|v| v.as_bool()).unwrap_or(false);
             if !answer.is_empty() && answer == last && !busy {
                 stable += 1;
                 if stable >= 3 {
@@ -259,7 +388,8 @@ impl CopilotWeb {
         }
         let r = async {
             let page = self.open(true).await?;
-            let ok = Self::composer(&page, Duration::from_secs(600), true).await?.is_some();
+            let found = self.composer(&page, Duration::from_secs(600), true).await;
+            let ok = matches!(found, Ok(Some(_)));
             if ok {
                 self.set_signed_in(true);
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -269,9 +399,10 @@ impl CopilotWeb {
             if let Some((b, _)) = self.browser.lock().await.take() {
                 b.close().await;
             }
-            if ok { Ok(()) } else { Err(anyhow!("sign-in was not finished within 10 minutes")) }
+            found?.map(|_| ()).ok_or_else(|| anyhow!("sign-in was not finished within 10 minutes"))
         }
         .await;
+        *self.last_error.lock().unwrap() = r.as_ref().err().map(|e| format!("{e:#}"));
         self.login_running.store(false, Ordering::SeqCst);
         r
     }
@@ -290,6 +421,20 @@ impl CopilotWeb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn types_only_into_copilot_in_teams() {
+        let teams = "https://teams.microsoft.com/v2/";
+        assert!(!may_type(true, teams, "Type a message"), "a chat with a person");
+        assert!(!may_type(true, "https://teams.cloud.microsoft/", ""));
+        assert!(!may_type(true, "https://m365.cloud.microsoft.evil.example/chat", ""));
+        assert!(may_type(true, "https://m365.cloud.microsoft/chat?x=1", ""));
+        assert!(may_type(true, teams, "Message Copilot"));
+        assert!(blocked_page("https://copilot.cloud.microsoft/chat/blocked?es=SSR&redirfrom=x"));
+        assert!(!blocked_page("https://m365.cloud.microsoft/chat"));
+        assert_eq!(strip_footer("Hi there\nCopy\n\nMessage Copilot\nAI-generated content may be incorrect"), "Hi there");
+        assert_eq!(strip_footer("Message Copilot"), "");
+    }
 
     #[test]
     fn extracts_the_answer_after_the_prompt() {

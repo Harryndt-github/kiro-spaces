@@ -427,7 +427,8 @@ pub struct AgentConfig {
     pub time_zone: Option<String>,
     /// copilot-teams: `graph` (Microsoft Graph Copilot Chat API), `browser`
     /// (drive the Copilot chat you use in Teams through a signed-in browser,
-    /// no app registration or token needed) or unset = graph when a token is
+    /// no app registration or token needed), `teams` (the same, through the
+    /// Copilot app inside Teams on the web) or unset = graph when a token is
     /// configured, browser otherwise.
     #[serde(default)]
     pub mode: Option<String>,

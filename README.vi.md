@@ -373,11 +373,16 @@ sàng. Từ đó Copilot chạy ngầm. Khi không có Graph token thì chế đ
 [[agents]]
 id = "copilot-teams"
 kind = "copilot-teams"
-mode = "browser"        # "graph" để dùng Microsoft Graph API như trước
+mode = "browser"        # "teams": Copilot trong Teams; "graph": Microsoft Graph API
 # url = "https://m365.cloud.microsoft/chat"
 # headless = false      # muốn xem cửa sổ khi Copilot làm việc
 # response_selector = "..."  # nếu Microsoft đổi giao diện và câu trả lời bị lấy sai
 ```
+
+**Trang Copilot Chat bị công ty tắt nhưng trong Teams vẫn có Copilot:** chọn *Copilot app in
+Teams* trong Connections (hoặc `mode = "teams"`). OrchestraAI mở Teams trên web, vào app
+Copilot, tạo cuộc trò chuyện mới rồi mới gửi yêu cầu. Nó chỉ gõ vào ô nhập của Copilot, không
+chạm vào chat với người khác. Nếu công ty cũng tắt Copilot ở đó, thẻ Copilot sẽ báo rõ.
 
 Lưu ý: chế độ này phụ thuộc giao diện trang Copilot. Nếu Microsoft thay đổi giao diện, đặt
 `response_selector`. Hãy dùng đúng tài khoản và theo chính sách của công ty bạn.

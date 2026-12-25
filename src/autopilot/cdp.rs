@@ -247,6 +247,7 @@ impl Browser {
             target,
             allow_confirm: Arc::new(AtomicBool::new(false)),
             dialogs: Arc::new(std::sync::Mutex::new(Vec::new())),
+            children: Arc::new(std::sync::Mutex::new(Vec::new())),
         };
         // Answer JavaScript dialogs, which otherwise block the page: alerts are
         // accepted; confirm/prompt only when the current action was approved.
@@ -274,7 +275,7 @@ impl Browser {
                             let what = if accept { "accepted" } else { "dismissed (ask the user if it must be confirmed)" };
                             log.lock().unwrap().push(format!("the page showed a {kind} dialog \"{msg}\", {what}"));
                         }
-                        Some("Inspector.detached") | Some("Target.detachedFromTarget") => break,
+                        Some("Inspector.detached") => break,
                         _ => {}
                     }
                 }
@@ -314,6 +315,27 @@ pub struct Page {
     target: String,
     allow_confirm: Arc<AtomicBool>,
     dialogs: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Cross-site iframes, which run in their own session (see `track_frames`).
+    children: Arc<std::sync::Mutex<Vec<ChildFrame>>>,
+}
+
+#[derive(Clone)]
+struct ChildFrame {
+    session: String,
+    parent: String,
+    frame_id: String,
+}
+
+/// A document in the page: the top one or an iframe at any depth.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    session: String,
+    /// Execution context for iframes that share their parent's session.
+    context: Option<i64>,
+    pub url: String,
+    pub top: bool,
+    /// Position of the frame's viewport in the page.
+    pub offset: (f64, f64),
 }
 
 fn key_info(key: &str) -> (String, String, i64, Option<&'static str>) {
@@ -416,6 +438,100 @@ impl Page {
         self.call("Input.dispatchKeyEvent", down).await?;
         self.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": name, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})).await?;
         Ok(())
+    }
+
+    /// Follow cross-site iframes too, so `frames` can see into them.
+    pub async fn track_frames(&self) -> Result<()> {
+        let auto = json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true});
+        let mut rx = self.cdp.events.subscribe();
+        let (cdp, children, root, params) = (self.cdp.clone(), self.children.clone(), self.session.clone(), auto.clone());
+        tokio::spawn(async move {
+            loop {
+                let ev = match rx.recv().await {
+                    Ok(ev) => ev,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                let parent = ev["sessionId"].as_str().unwrap_or("").to_string();
+                let child = ev.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_string();
+                match ev["method"].as_str() {
+                    Some("Target.attachedToTarget") if ev.pointer("/params/targetInfo/type").and_then(Value::as_str) == Some("iframe") => {
+                        let ours = parent == root || children.lock().unwrap().iter().any(|c| c.session == parent);
+                        if ours {
+                            let frame_id = ev.pointer("/params/targetInfo/targetId").and_then(Value::as_str).unwrap_or("").to_string();
+                            children.lock().unwrap().push(ChildFrame { session: child.clone(), parent, frame_id });
+                            // iframes inside this iframe
+                            let _ = cdp.call("Target.setAutoAttach", params.clone(), Some(&child)).await;
+                        }
+                    }
+                    Some("Target.detachedFromTarget") if child == root => break,
+                    Some("Target.detachedFromTarget") => children.lock().unwrap().retain(|c| c.session != child),
+                    _ => {}
+                }
+            }
+        });
+        self.call("Target.setAutoAttach", auto).await?;
+        Ok(())
+    }
+
+    /// Where an iframe's viewport starts, relative to its session's viewport.
+    async fn frame_origin(&self, session: &str, frame_id: &str) -> Option<(f64, f64)> {
+        let _ = self.cdp.call("DOM.enable", json!({}), Some(session)).await;
+        let o = self.cdp.call("DOM.getFrameOwner", json!({"frameId": frame_id}), Some(session)).await.ok()?;
+        let b = self.cdp.call("DOM.getBoxModel", json!({"backendNodeId": o["backendNodeId"]}), Some(session)).await.ok()?;
+        Some((b.pointer("/model/content/0")?.as_f64()?, b.pointer("/model/content/1")?.as_f64()?))
+    }
+
+    /// Every document in the page. Frames that are hidden or go away while
+    /// being listed are left out.
+    pub async fn frames(&self) -> Vec<Frame> {
+        let mut out = Vec::new();
+        let mut sessions = vec![(self.session.clone(), (0.0, 0.0))];
+        let mut i = 0;
+        while i < sessions.len() {
+            let (session, base) = sessions[i].clone();
+            i += 1;
+            if let Ok(t) = self.cdp.call("Page.getFrameTree", json!({}), Some(&session)).await {
+                let mut stack = vec![(t["frameTree"].clone(), true)];
+                while let Some((node, root)) = stack.pop() {
+                    let id = node.pointer("/frame/id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let url = node.pointer("/frame/url").and_then(Value::as_str).unwrap_or("").to_string();
+                    for c in node["childFrames"].as_array().into_iter().flatten() {
+                        stack.push((c.clone(), false));
+                    }
+                    if root {
+                        out.push(Frame { session: session.clone(), context: None, url, top: session == self.session, offset: base });
+                        continue;
+                    }
+                    let Some(o) = self.frame_origin(&session, &id).await else { continue };
+                    let Ok(w) = self.cdp.call("Page.createIsolatedWorld", json!({"frameId": id}), Some(&session)).await else { continue };
+                    let context = w["executionContextId"].as_i64();
+                    if context.is_some() {
+                        out.push(Frame { session: session.clone(), context, url, top: false, offset: (base.0 + o.0, base.1 + o.1) });
+                    }
+                }
+            }
+            let kids: Vec<ChildFrame> = self.children.lock().unwrap().iter().filter(|c| c.parent == session).cloned().collect();
+            for k in kids {
+                if let Some(o) = self.frame_origin(&session, &k.frame_id).await {
+                    sessions.push((k.session, (base.0 + o.0, base.1 + o.1)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Evaluate JavaScript in one frame.
+    pub async fn eval_in(&self, frame: &Frame, js: &str) -> Result<Value> {
+        let mut p = json!({"expression": js, "returnByValue": true, "awaitPromise": true});
+        if let Some(c) = frame.context {
+            p["contextId"] = json!(c);
+        }
+        let r = self.cdp.call("Runtime.evaluate", p, Some(&frame.session)).await?;
+        if r.get("exceptionDetails").is_some() {
+            bail!("script error in frame {}", frame.url);
+        }
+        Ok(r.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
     /// Whether confirm()/prompt() dialogs opened from now on are accepted.

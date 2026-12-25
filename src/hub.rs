@@ -70,7 +70,7 @@ pub struct AgentSettings {
     pub kiro_start_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kiro_region: Option<String>,
-    /// Copilot: `browser` or `graph`.
+    /// Copilot: `teams`, `browser` or `graph`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
@@ -614,7 +614,7 @@ impl Hub {
             anyhow::ensure!(r.trim().chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'), "region looks wrong (e.g. us-east-1)");
         }
         if let Some(m) = s.mode.as_deref().filter(|m| !m.is_empty()) {
-            anyhow::ensure!(m == "browser" || m == "graph", "mode is browser or graph");
+            anyhow::ensure!(["browser", "teams", "graph"].contains(&m), "mode is teams, browser or graph");
         }
         let body = {
             let mut all = self.settings.write().unwrap();
@@ -707,7 +707,7 @@ impl Hub {
                     tracing::warn!("copilot sign-in: {e:#}");
                 }
             });
-            return Ok(json!({"browser": true, "message": "A browser window opened on Microsoft 365 Copilot. Sign in with your work account (the same one as in Teams); the window closes by itself when Copilot is ready."}));
+            return Ok(json!({"browser": true, "message": "A browser window opened on Copilot. Sign in with your work account (the same one as in Teams); the window closes by itself when Copilot is ready."}));
         }
         let spec = crate::connections::login_spec(&c).ok_or_else(|| anyhow!("agent '{id}' has no sign-in command (set login_command in kspaces.toml)"))?;
         self.health_cache.lock().await.remove(id);
