@@ -519,7 +519,7 @@ async function asPoll(){clearTimeout(AS_POLL);
         h+=`<img alt="" onclick="document.querySelector('[data-t=autopilot]').click();apOpen('${id}')">`;box.innerHTML=h;
         if(r.shots)asShot(id,r.shots,box.querySelector('img'))}
       else{const t=await api('/api/tasks/'+id);const steps=Object.values(t.steps||{});const done=steps.filter(s=>s.status==='done').length;
-        let h=`<div><b>${esc({planning:'Đang lập kế hoạch',awaiting_approval:'Chờ duyệt kế hoạch',running:'Đang làm',paused:'Tạm dừng',done:'Xong',failed:'Không xong',cancelled:'Đã huỷ'}[t.status]||t.status)}</b> <span class="muted">· ${done}/${t.plan?t.plan.steps.length:'?'} bước</span> <a href="#" class="muted" onclick="document.querySelector('[data-t=orchestrate]').click();openTask('${id}');return false">chi tiết</a></div>`;
+        let h=`<div><b>${esc({planning:'Đang lập kế hoạch',awaiting_approval:'Chờ duyệt kế hoạch',running:'Đang làm',paused:'Tạm dừng',done:'Xong',failed:'Không xong',cancelled:'Đã huỷ'}[t.status]||t.status)}</b> <span class="muted">· ${done}/${t.plan&&t.plan.subtasks?t.plan.subtasks.length:'?'} bước</span> <a href="#" class="muted" onclick="document.querySelector('[data-t=orchestrate]').click();openTask('${id}');return false">chi tiết</a></div>`;
         if(['done','failed','cancelled'].includes(t.status)){h+=`<div class="md" style="margin-top:6px;max-height:340px">${esc(t.answer||'(không có kết quả)')}</div>`;delete AS_JOBS[id];AS_HIST.push({role:'assistant',text:(t.answer||'').slice(0,600)});asSpeak(t.answer||'')}
         box.innerHTML=h}}catch(e){box.textContent=e.message;delete AS_JOBS[id]}}
   if(Object.keys(AS_JOBS).length){asMood('work');AS_POLL=setTimeout(asPoll,1200)}else asMood(null)}

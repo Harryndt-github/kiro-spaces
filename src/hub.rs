@@ -879,21 +879,34 @@ impl Hub {
         let message = message.trim();
         anyhow::ensure!(!message.is_empty(), "say what you need");
         let mut router = None;
+        // Falls back when the brain cannot route: a web task to Autopilot, anything
+        // else to a plain reply — never the multi-agent planner, which needs Sentie
+        // and otherwise stalls behind a single browser-driven brain.
+        let fallback = |text: String| match heuristic_route(message) {
+            a @ Route::Autopilot { .. } => a,
+            _ => Route::Reply { text },
+        };
+        let stuck = || "Xin lỗi, chưa trả lời được, hãy thử lại.".to_string();
         let route = match self.autopilot_brain(None).await {
             Ok(brain) => {
                 let req = AgentRequest { prompt: router_prompt(message, history), system: Some(ROUTER_SYSTEM.into()), ..Default::default() };
-                let reply = tokio::time::timeout(Duration::from_secs(120), self.registry.invoke(&brain, req)).await;
+                let reply = tokio::time::timeout(Duration::from_secs(240), self.registry.invoke(&brain, req)).await;
                 router = Some(brain);
                 match reply {
                     Ok(Ok(r)) => parse_route(&r.output).unwrap_or_else(|| {
-                        // a plain-text answer is a reply
+                        // a plain-text answer is the reply itself; empty or broken
+                        // JSON means the brain did not route, so fall back
                         let t = r.output.trim();
-                        if t.is_empty() || t.starts_with('{') { heuristic_route(message) } else { Route::Reply { text: t.to_string() } }
+                        if !t.is_empty() && !t.starts_with('{') {
+                            Route::Reply { text: t.to_string() }
+                        } else {
+                            fallback(stuck())
+                        }
                     }),
-                    _ => heuristic_route(message),
+                    _ => fallback(stuck()),
                 }
             }
-            Err(_) => heuristic_route(message),
+            Err(_) => fallback(stuck()),
         };
         Ok(match route {
             Route::Reply { text } => json!({"mode": "reply", "text": text, "router": router}),
@@ -901,7 +914,7 @@ impl Hub {
                 let start_url = start_url.filter(|u| crate::autopilot::domain_allowed(u, &self.cfg.autopilot.allowed_domains));
                 let run = self.autopilot_start(crate::autopilot::StartRun { task: task.clone(), start_url, ..Default::default() }).await?;
                 let id = run.read().await.id;
-                json!({"mode": "autopilot", "text": say.unwrap_or_else(|| format!("Working on it in the browser: {task}")), "run_id": id, "task": task, "router": router})
+                json!({"mode": "autopilot", "text": say.unwrap_or_else(|| format!("Đang làm trong trình duyệt: {task}")), "run_id": id, "task": task, "router": router})
             }
             Route::Orchestrate { task, say } => {
                 let rec = self.submit(&task, "assistant", None, false, false).await;
@@ -911,10 +924,6 @@ impl Hub {
         })
     }
 
-    // ---------- Autopilot ----------
-
-    /// The agent that drives a run: the one asked for, the recipe's, the
-    /// configured `autopilot.brain`, else the first usable fallback planner.
     pub async fn autopilot_brain(&self, wanted: Option<&str>) -> Result<String> {
         if let Some(b) = wanted.filter(|b| !b.trim().is_empty()).or(self.cfg.autopilot.brain.as_deref()) {
             return Ok(b.trim().to_string());
