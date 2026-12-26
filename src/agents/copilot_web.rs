@@ -239,17 +239,27 @@ impl CopilotWeb {
                 return Ok(b.clone());
             }
             b.close().await; // switch between hidden and visible
+            // let Chrome release the profile lock before relaunching it
+            tokio::time::sleep(Duration::from_millis(1200)).await;
         }
         let chrome = self.chrome().ok_or_else(|| anyhow!("no Chrome, Edge or Chromium found (set KSPACES_CHROME)"))?;
-        let b = Browser::start(&LaunchOptions {
+        let opts = LaunchOptions {
             chrome_path: Some(chrome),
             headless: !visible && self.headless,
             user_data_dir: self.profile.clone(),
             connect_url: None,
             width: 1100,
             height: 850,
-        })
-        .await?;
+        };
+        // A closing instance can still hold the profile, so Chrome hands the new
+        // launch off and exits without a debugging port; wait and try once more.
+        let b = match Browser::start(&opts).await {
+            Ok(b) => b,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(1800)).await;
+                Browser::start(&opts).await?
+            }
+        };
         *g = Some((b.clone(), visible || !self.headless));
         Ok(b)
     }
@@ -395,10 +405,8 @@ impl CopilotWeb {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             page.close().await;
-            // back to a hidden browser for the next prompt
-            if let Some((b, _)) = self.browser.lock().await.take() {
-                b.close().await;
-            }
+            // keep this browser: closing it and relaunching on the same profile
+            // makes Chrome hand off to the dying instance and open no debugging port
             found?.map(|_| ()).ok_or_else(|| anyhow!("sign-in was not finished within 10 minutes"))
         }
         .await;
