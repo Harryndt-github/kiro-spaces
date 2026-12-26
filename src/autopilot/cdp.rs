@@ -207,31 +207,57 @@ impl Browser {
         if std::path::Path::new("/.dockerenv").exists() || std::env::var_os("CI").is_some() {
             cmd.arg("--disable-dev-shm-usage");
         }
+        // A stale lock from a hard-killed run makes Chrome hand off to the dead
+        // instance and exit without a debugging port; clearing it is harmless
+        // when nothing holds the profile (one browser per profile here).
+        for f in ["SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort"] {
+            let _ = std::fs::remove_file(opts.user_data_dir.join(f));
+        }
         cmd.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = cmd.spawn().with_context(|| format!("starting {}", chrome.display()))?;
-        let stderr = child.stderr.take().context("browser stderr")?;
-        let mut lines = BufReader::new(stderr).lines();
-        let mut seen = Vec::new();
+        // Drain stderr (and keep the first lines for diagnostics) so the browser
+        // never blocks on a full pipe.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    let mut g = seen.lock().unwrap();
+                    if g.len() < 20 {
+                        g.push(l);
+                    }
+                }
+            });
+        }
+        // Read the endpoint from DevToolsActivePort, which Chrome writes in both
+        // headless and windowed mode (unlike the stderr line, which windowed
+        // Chrome on Windows does not print).
+        let port_file = opts.user_data_dir.join("DevToolsActivePort");
         let ws = tokio::time::timeout(Duration::from_secs(30), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(i) = line.find("ws://") {
-                    return Some(line[i..].trim().to_string());
+            loop {
+                if let Ok(txt) = tokio::fs::read_to_string(&port_file).await {
+                    let mut it = txt.lines();
+                    if let (Some(port), Some(path)) = (it.next(), it.next()) {
+                        let (port, path) = (port.trim(), path.trim());
+                        if !port.is_empty() && path.starts_with('/') {
+                            return Some(format!("ws://127.0.0.1:{port}{path}"));
+                        }
+                    }
                 }
-                if seen.len() < 20 {
-                    seen.push(line);
+                if child.try_wait().ok().flatten().is_some() {
+                    return None; // Chrome exited (e.g. handed off to another instance)
                 }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            None
         })
         .await
         .ok()
         .flatten();
         let Some(ws) = ws else {
             let _ = child.kill().await;
-            bail!("{} did not open a DevTools port. Output:\n{}", chrome.display(), seen.join("\n"));
+            bail!("{} did not open a DevTools port. Output:\n{}", chrome.display(), seen.lock().unwrap().join("\n"));
         };
-        // keep draining stderr so the browser never blocks on a full pipe
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let cdp = Cdp::connect(&ws).await?;
         Ok(Arc::new(Self { cdp, child: Mutex::new(Some(child)), attached: false, headless: opts.headless, size }))
     }
