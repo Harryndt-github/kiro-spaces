@@ -35,7 +35,10 @@ pub const DEFAULT_TEAMS_URL: &str = "https://teams.microsoft.com/v2/";
 const COMPOSER_JS: &str = r#"(() => {
   const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
     return r.width > 20 && r.height > 10 && s.visibility !== 'hidden' && s.display !== 'none' && !e.disabled && !e.readOnly; };
-  const c = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')].filter(vis);
+  const sel = 'textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]';
+  const walk = root => { let o = [...root.querySelectorAll(sel)];
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); }); return o; };
+  const c = walk(document).filter(vis);
   if (!c.length) return null;
   const e = c[c.length - 1];
   const r = e.getBoundingClientRect();
@@ -76,6 +79,20 @@ fn sign_in_page(url: &str) -> bool {
     ["login.microsoftonline.com", "login.live.com", "login.microsoft.com", "/login"].iter().any(|h| url.contains(h))
 }
 
+/// Lists the editable elements in a frame, for diagnosing a missing composer.
+const DIAG_JS: &str = r#"(() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 5 && r.height > 5 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const sel = 'textarea, [contenteditable], [role="textbox"], input';
+  const walk = root => { let o = [...root.querySelectorAll(sel)];
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); }); return o; };
+  const els = walk(document).slice(0, 8).map(e => ({
+    tag: e.tagName.toLowerCase(), role: e.getAttribute('role') || '', ce: e.getAttribute('contenteditable') || '',
+    label: (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('data-placeholder') || '').slice(0, 40),
+    vis: vis(e) }));
+  return { title: (document.title || '').slice(0, 60), els };
+})()"#;
+
 fn host(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
     rest.split(['/', '?', '#']).next().unwrap_or("").split(':').next().unwrap_or("")
@@ -94,8 +111,8 @@ fn blocked_page(url: &str) -> bool {
 
 /// In Teams, a message box may be typed into only when it is Copilot's: it is
 /// in a Copilot frame or says so. Anything else could be a chat with a person.
-fn may_type(teams: bool, frame_url: &str, label: &str) -> bool {
-    !teams || copilot_host(frame_url) || label.to_lowercase().contains("copilot")
+fn may_type(teams: bool, frame_url: &str, label: &str, copilot_app: bool) -> bool {
+    !teams || copilot_app || copilot_host(frame_url) || label.to_lowercase().contains("copilot")
 }
 
 /// Drop what the chat page shows below an answer (message box, disclaimer).
@@ -286,6 +303,20 @@ impl CopilotWeb {
             let url = page.url().await;
             if !sign_in_page(&url) {
                 let frames = page.frames().await;
+                // The whole page being the Copilot app (by top URL or title) means
+                // any composer on it is Copilot's, not a chat with a person.
+                let copilot_app = if teams {
+                    match frames.iter().find(|f| f.top) {
+                        Some(t) => {
+                            let title = page.eval_in(t, "document.title").await.ok()
+                                .and_then(|v| v.as_str().map(|s| s.to_lowercase())).unwrap_or_default();
+                            t.url.to_lowercase().contains("copilot") || title.contains("copilot")
+                        }
+                        None => false,
+                    }
+                } else {
+                    false
+                };
                 if frames.iter().any(|f| blocked_page(&f.url)) {
                     self.set_signed_in(false);
                     if teams {
@@ -296,7 +327,7 @@ impl CopilotWeb {
                 for f in &frames {
                     let Ok(v) = page.eval_in(f, COMPOSER_JS).await else { continue };
                     if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
-                        if may_type(teams, &f.url, v["label"].as_str().unwrap_or("")) {
+                        if may_type(teams, &f.url, v["label"].as_str().unwrap_or(""), copilot_app) {
                             return Ok(Some((f.clone(), x + f.offset.0, y + f.offset.1)));
                         }
                     }
@@ -316,6 +347,27 @@ impl CopilotWeb {
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+
+    /// A compact dump of every frame's editable elements, for error messages.
+    async fn diagnose(&self, page: &Page) -> String {
+        let mut out = String::new();
+        for f in page.frames().await {
+            let Ok(v) = page.eval_in(&f, DIAG_JS).await else { continue };
+            out.push_str(&format!("[{} \"{}\"", host(&f.url), v["title"].as_str().unwrap_or("")));
+            for e in v["els"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    " {}/{}/{}=\"{}\"{}",
+                    e["tag"].as_str().unwrap_or(""),
+                    e["role"].as_str().unwrap_or(""),
+                    e["ce"].as_str().unwrap_or(""),
+                    e["label"].as_str().unwrap_or(""),
+                    if e["vis"].as_bool().unwrap_or(false) { "" } else { "(hidden)" }
+                ));
+            }
+            out.push_str("] ");
+        }
+        out.chars().take(1200).collect()
     }
 
     async fn page_text(&self, page: &Page, frame: &Frame) -> String {
@@ -345,7 +397,7 @@ impl CopilotWeb {
                 self.set_signed_in(false);
                 bail!("Copilot is not signed in: open Connections → Copilot → Sign in and sign in with your Microsoft 365 account");
             }
-            bail!("Copilot chat did not load at {} (no Copilot message box found)", self.url());
+            bail!("Copilot chat did not load at {} (no Copilot message box found) · {}", self.url(), self.diagnose(page).await);
         };
         // a new conversation, then its message box (the page may have redrawn)
         if page.eval_in(&frame, NEW_CHAT_JS).await.is_ok_and(|v| v == true) {
@@ -433,11 +485,12 @@ mod tests {
     #[test]
     fn types_only_into_copilot_in_teams() {
         let teams = "https://teams.microsoft.com/v2/";
-        assert!(!may_type(true, teams, "Type a message"), "a chat with a person");
-        assert!(!may_type(true, "https://teams.cloud.microsoft/", ""));
-        assert!(!may_type(true, "https://m365.cloud.microsoft.evil.example/chat", ""));
-        assert!(may_type(true, "https://m365.cloud.microsoft/chat?x=1", ""));
-        assert!(may_type(true, teams, "Message Copilot"));
+        assert!(!may_type(true, teams, "Type a message", false), "a chat with a person");
+        assert!(!may_type(true, "https://teams.cloud.microsoft/", "", false));
+        assert!(!may_type(true, "https://m365.cloud.microsoft.evil.example/chat", "", false));
+        assert!(may_type(true, "https://m365.cloud.microsoft/chat?x=1", "", false));
+        assert!(may_type(true, teams, "Message Copilot", false));
+        assert!(may_type(true, teams, "Type a message", true), "the whole page is the Copilot app");
         assert!(blocked_page("https://copilot.cloud.microsoft/chat/blocked?es=SSR&redirfrom=x"));
         assert!(!blocked_page("https://m365.cloud.microsoft/chat"));
         assert_eq!(strip_footer("Hi there\nCopy\n\nMessage Copilot\nAI-generated content may be incorrect"), "Hi there");
