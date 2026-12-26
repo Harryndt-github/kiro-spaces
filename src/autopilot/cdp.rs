@@ -547,6 +547,36 @@ impl Page {
         out
     }
 
+    /// The CDP session that owns this frame (its own for a cross-site iframe,
+    /// otherwise the page's), for routing input to it.
+    pub fn frame_session<'a>(&self, frame: &'a Frame) -> &'a str {
+        &frame.session
+    }
+
+    /// Type text into whichever element is focused in `session`.
+    pub async fn insert_text_in(&self, session: &str, text: &str) -> Result<()> {
+        self.cdp.call("Input.insertText", json!({"text": text}), Some(session)).await?;
+        Ok(())
+    }
+
+    /// Press a key in `session` (routes to its focused element/frame).
+    pub async fn press_in(&self, session: &str, key: &str) -> Result<()> {
+        let (name, code, vk, text) = key_info(key);
+        if vk == 0 && name.chars().count() == 1 {
+            return self.insert_text_in(session, &name).await;
+        }
+        if vk == 0 {
+            bail!("unknown key '{key}'");
+        }
+        let mut down = json!({"type": "keyDown", "key": name, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk});
+        if let Some(t) = text {
+            down["text"] = json!(t);
+        }
+        self.cdp.call("Input.dispatchKeyEvent", down, Some(session)).await?;
+        self.cdp.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": name, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}), Some(session)).await?;
+        Ok(())
+    }
+
     /// Evaluate JavaScript in one frame.
     pub async fn eval_in(&self, frame: &Frame, js: &str) -> Result<Value> {
         let mut p = json!({"expression": js, "returnByValue": true, "awaitPromise": true});

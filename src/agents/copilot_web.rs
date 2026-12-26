@@ -37,7 +37,8 @@ const COMPOSER_JS: &str = r#"(() => {
     return r.width > 20 && r.height > 10 && s.visibility !== 'hidden' && s.display !== 'none' && !e.disabled && !e.readOnly; };
   const sel = 'textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]';
   const walk = root => { let o = [...root.querySelectorAll(sel)];
-    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); }); return o; };
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); });
+    root.querySelectorAll('iframe, frame').forEach(f => { try { if (f.contentDocument) o = o.concat(walk(f.contentDocument)); } catch (_) {} }); return o; };
   const c = walk(document).filter(vis);
   if (!c.length) return null;
   const e = c[c.length - 1];
@@ -64,9 +65,24 @@ const NEW_CHAT_JS: &str = r#"(() => {
   e.click(); return true;
 })()"#;
 
-/// Whether the keyboard is in this frame's message box.
-const FOCUSED_JS: &str = r#"(() => { const a = document.activeElement;
-  return document.hasFocus() && !!a && (a.tagName === 'TEXTAREA' || a.isContentEditable || a.getAttribute('role') === 'textbox'); })()"#;
+/// Finds the composer (through shadow roots and same-origin iframes), focuses
+/// it, and reports whether it took focus. Avoids window-focus checks so it works
+/// in a background window.
+const FOCUS_JS: &str = r#"(() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 20 && r.height > 10 && s.visibility !== 'hidden' && s.display !== 'none' && !e.disabled && !e.readOnly; };
+  const sel = 'textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]';
+  const walk = root => { let o = [...root.querySelectorAll(sel)];
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); });
+    root.querySelectorAll('iframe, frame').forEach(f => { try { if (f.contentDocument) o = o.concat(walk(f.contentDocument)); } catch (_) {} }); return o; };
+  const c = walk(document).filter(vis);
+  if (!c.length) return false;
+  const e = c[c.length - 1];
+  try { e.scrollIntoView({ block: 'center' }); } catch (_) {}
+  e.focus();
+  const a = (e.ownerDocument || document).activeElement;
+  return a === e || (!!a && e.contains(a));
+})()"#;
 
 /// Whether the page shows a "stop generating" control (the answer is still streaming).
 const BUSY_JS: &str = r#"(() => [...document.querySelectorAll('button, [role="button"]')].some(b => {
@@ -85,7 +101,8 @@ const DIAG_JS: &str = r#"(() => {
     return r.width > 5 && r.height > 5 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const sel = 'textarea, [contenteditable], [role="textbox"], input';
   const walk = root => { let o = [...root.querySelectorAll(sel)];
-    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); }); return o; };
+    root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) o = o.concat(walk(e.shadowRoot)); });
+    root.querySelectorAll('iframe, frame').forEach(f => { try { if (f.contentDocument) o = o.concat(walk(f.contentDocument)); } catch (_) {} }); return o; };
   const els = walk(document).slice(0, 8).map(e => ({
     tag: e.tagName.toLowerCase(), role: e.getAttribute('role') || '', ce: e.getAttribute('contenteditable') || '',
     label: (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('data-placeholder') || '').slice(0, 40),
@@ -403,17 +420,19 @@ impl CopilotWeb {
         if page.eval_in(&frame, NEW_CHAT_JS).await.is_ok_and(|v| v == true) {
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
-        let Some((frame, x, y)) = self.composer(page, Duration::from_secs(15), false).await? else {
+        let Some((frame, ..)) = self.composer(page, Duration::from_secs(15), false).await? else {
             bail!("Copilot's message box went away after starting a new conversation");
         };
         let before = self.page_text(page, &frame).await;
-        page.click_at(x, y).await?;
-        if page.eval_in(&frame, FOCUSED_JS).await? != true {
+        // Focus the box inside its own frame, then type into that frame's session
+        // (works for cross-site Copilot iframes and background windows).
+        if page.eval_in(&frame, FOCUS_JS).await? != true {
             bail!("could not focus Copilot's message box, so nothing was typed");
         }
-        page.insert_text(prompt).await?;
+        let session = page.frame_session(&frame).to_string();
+        page.insert_text_in(&session, prompt).await?;
         tokio::time::sleep(Duration::from_millis(200)).await;
-        page.press("Enter").await?;
+        page.press_in(&session, "Enter").await?;
 
         let start = Instant::now();
         let (mut last, mut stable) = (String::new(), 0);
