@@ -886,7 +886,6 @@ impl Hub {
             a @ Route::Autopilot { .. } => a,
             _ => Route::Reply { text },
         };
-        let stuck = || "Xin lỗi, chưa trả lời được, hãy thử lại.".to_string();
         let route = match self.autopilot_brain(None).await {
             Ok(brain) => {
                 let req = AgentRequest { prompt: router_prompt(message, history), system: Some(ROUTER_SYSTEM.into()), ..Default::default() };
@@ -900,13 +899,15 @@ impl Hub {
                         if !t.is_empty() && !t.starts_with('{') {
                             Route::Reply { text: t.to_string() }
                         } else {
-                            fallback(stuck())
+                            fallback("Bộ não không trả về nội dung.".to_string())
                         }
                     }),
-                    _ => fallback(stuck()),
+                    // surface the real reason so sign-in/automation faults are visible
+                    Ok(Err(e)) => fallback(format!("{e:#}")),
+                    Err(_) => fallback("Phản hồi quá lâu (quá 240 giây).".to_string()),
                 }
             }
-            Err(_) => fallback(stuck()),
+            Err(_) => fallback("Chưa đăng nhập Copilot. Vào Connections → Copilot → Sign in.".to_string()),
         };
         Ok(match route {
             Route::Reply { text } => json!({"mode": "reply", "text": text, "router": router}),
